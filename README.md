@@ -6,7 +6,7 @@ Clojure syntax repair, actionable diagnostics, and bounded execution.
 > *Formwork*: the temporary mould that holds concrete in shape while it sets. Here: the tooling
 > that holds forms in shape while a model writes them.
 
-**Version 0.2.0: an early public release.** It works and is tested on Linux. Its interfaces,
+**Version 0.2.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -56,7 +56,7 @@ pi install git:github.com/mapidentity/formwork@v0.2.0     # pinned to a release
 | | |
 |---|---|
 | update | `pi update --extensions` (a pinned install stays at its tag) |
-| uninstall | `pi remove git:github.com/mapidentity/formwork` (`-l` for a project install) |
+| uninstall | `pi remove git:github.com/mapidentity/formwork` (`-l` for a project install: Pi asks you to trust the project, or pass `--approve`) |
 | try without installing | `git clone https://github.com/mapidentity/formwork` and `pi -e formwork/adapters/pi/formwork.ts` |
 | commands | `/formwork` (doctor), `/formwork setup`, `/formwork trust`, `/formwork config`, `/formwork version` |
 
@@ -205,8 +205,8 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 
 | platform | status |
 |---|---|
-| Linux (x86-64) | tested: unit and end-to-end tests; Pi 1.9.1 and Claude Code 2.1.346, installed from GitHub, with a local model |
-| macOS | not yet tested: the CI workflow runs the tests on macOS, with no result yet |
+| Linux (x86-64) | tested: unit and end-to-end tests, locally and in CI; Pi 1.9.1 and Claude Code 2.1.346 installed from GitHub and run with a local model |
+| macOS (Apple silicon) | unit and end-to-end tests pass in CI (GitHub's `macos-latest` runner); Pi and Claude Code not tried there |
 | Windows, WSL | expected to behave as Linux; not tested |
 | Windows, native | not supported in this release |
 
@@ -234,6 +234,7 @@ Limits that apply everywhere:
 ## Development
 
 ```sh
+bb test:setup           # once: the cljfmt and zprint libraries the tests use
 bb test                 # unit tests
 bb test:integration     # end to end: real projects, the real launcher, no Java on the PATH,
                         # plus reliability (concurrency, broken state, links, hangs, floods)

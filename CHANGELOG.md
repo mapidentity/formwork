@@ -56,6 +56,8 @@ declaration of API stability.
   the JVM REPL server reads requests as data only.
 - **Doctor** shows which installation is running, and names another `formwork` that comes first
   on the PATH.
+- **Messages.** With a JDK but no Clojure CLI, formwork said "`clojure` was found"; it now says
+  that no `clojure` was found (the same for Leiningen).
 
 ### Performance
 
@@ -76,7 +78,9 @@ declaration of API stability.
 
 ### Known limitations
 
-- **Platforms.** Tested on Linux only. macOS and WSL are expected to work but are untested.
+- **Platforms.** Tested on Linux: the tests locally and in CI, and Pi and Claude Code installed
+  from GitHub. On macOS (Apple silicon) the unit and end-to-end tests pass in CI, but Pi and
+  Claude Code have not been tried there. WSL is expected to behave as Linux but is untested.
   Native Windows is not supported.
 - **Runners.** Leiningen and kaocha test runs are built but have not been run. ClojureScript
   gets repair, diagnostics and formatting, but tests only through the project's command.

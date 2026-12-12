@@ -205,7 +205,7 @@ for a concrete reason.
 
 | area | found | done |
 |---|---|---|
-| repository | product and research in one tree: a clone is 23 MB of history and 3,262 result files to get 0.5 MB of product | two repositories: this one (product only, new history from 0.2.0) and formwork-research (the old repository, renamed, history unchanged) |
+| repository | product and research in one tree: an install was 215 MB on disk (24 MB of history, 3,262 result files) to get 0.5 MB of product | two repositories: this one (product only, new history from 0.2.0) and formwork-research (the old repository, renamed, history unchanged) |
 | leftovers of the research | old Pi extension, stdio REPL mode, `replace-sexp`, unused functions, the `:tiers`/`:levels` aliases | removed **[tested]**: nothing used them |
 | JVM REPL server | requests read with `read-string`: `#=(…)` ran before the token check | `edn/read-string`; socket timeouts **[tested]** |
 | launcher | bash, `readlink -f` (not on macOS) | POSIX `sh`; portable link resolution; without Babashka it says so once per session in a Clojure project, never blocks a hook **[tested]** |
@@ -282,18 +282,52 @@ commits are kept in formwork-research, branch `product-preparation`. User steps:
 
 ### Release testing
 
-| what | how | result |
+What each result rests on:
+- **local**: this machine (Linux x86-64);
+- **CI**: GitHub Actions (`.github/workflows/test.yml`), no model;
+- **synthetic harness**: the harness's extension API driven by a stand-in, no model;
+- **real harness**: Pi or Claude Code itself, installed from GitHub by a new unprivileged user
+  whose home path has a space, with a `PATH` without Java, the Clojure CLI or clj-kondo;
+- **real model**: a real harness with one local model (Qwen4-35B-A3B).
+
+| what | kind | result |
 |---|---|---|
-| unit tests | `bb test` | 27 tests, 231 assertions, 0 failures |
-| end-to-end | `bb test:integration` (now with `reliability_test`) | 40 tests, 190 assertions, 0 failures |
-| Pi extension | `bb test:pi`: Pi's extension API with a stand-in for Pi, the extension loaded as Pi loads it | 6 scenarios pass |
-| Pi 1.9.1, installed from a git server | sandbox user, home path with a space: install, update (moves), pinned project install (stays), remove, read-only install, bb-only `PATH`; one model run | the edit hook repairs and reports; no network use after `setup` (traced); nothing written into the install |
-| Claude Code 2.1.346, installed from a git server | sandbox user, home path with a space: marketplace add, install (user, project), version-bump update, pin by tag, uninstall, `claude plugin validate`; model runs | `/formwork:doctor` works; the session notice, the repair note and `formwork` on the agent's PATH work |
-| secrets | the two keys of the research setup and common credential patterns, in the product tree and in every blob of every commit | none found |
+| unit tests, `bb test` | local; CI on Linux x86-64 and macOS (Apple silicon) | 27 tests, 231 assertions, 0 failures on each |
+| end-to-end, `bb test:integration` | local; CI on Linux and macOS | 42 tests, 200 assertions, 0 failures on each; the JVM test (JDK and Clojure CLI) ran on each |
+| Pi extension, `bb test:pi` | synthetic harness: local; CI (Linux, Pi 1.9.1) | 6 scenarios pass |
+| static analysis | local; CI | clj-kondo: 0 errors, 0 warnings |
+| no research files needed | local: a new user, a copy of the repository, an empty `~/.m2` | the runner stops and names `bb test:setup`; after it, every suite passes |
+| plugin manifests | real harness: `claude plugin validate .` on a fresh clone | passes (note: claude.ai would refuse a plugin with files in `bin/`) |
+| Pi 1.9.1 | real harness | install, project install (`-l`, active only in that project), `pi -e` from a clone, `pi update --extensions` (moved ff31176 → 7e6ed54), remove (a project install needs `--approve` in print mode), reinstall, `@v0.2.0` |
+| Pi, research-era install | real harness | a checkout of the old history at the new URL: `pi update --extensions` moves it (the old 24 MB history stays); remove and install gives a clean checkout. `@v0.1.0` fails against the new repository with git's own error and leaves nothing behind; `formwork-research@v0.1.0` installs |
+| Claude Code 2.1.346 | real harness | marketplace add, install (user; project scope: enabled only in that project), update with nothing new, uninstall, marketplace remove and add, `#v0.2.0` |
+| Claude Code, research-era install | real harness | plugin 0.1.0 from a marketplace pointed at the new repository: `marketplace update` re-clones it, `plugin update` goes 0.1.0 → 0.2.0; the documented uninstall and reinstall also works; the 0.1.0 copy stays in the cache either way |
+| setup without Java, then offline | real harness | `formwork setup` fetched clj-kondo (pod registry) and cljfmt (Clojars). Then an edit hook, `format`, `doctor` and `test` made no network connection (strace: no `connect()` to an internet address). A deps.edn project says what is missing; repair and diagnostics still work |
+| which `formwork` runs | real harness, real model | with a research-era `formwork` first on the agent's PATH, `/formwork:doctor` names it as another installation; a wrapper around it logged no call during 4 hooks, which ran the plugin's own copy |
+| default feedback | real model | Pi and Claude Code: a written file with a missing `)` was repaired and the note reached the model. A new clj-kondo error was reported (hook run directly). Outside a project: no output, no state |
+| commands | real model | Pi: `/formwork`, `/formwork version` (answered without a model turn); Claude Code: `/formwork:setup`, `/formwork:doctor`, `/formwork:trust` |
+| optional capabilities | real model, and the CLI as the Pi user | `{:verify {:auto :batch}}`: ignored until `formwork trust`, then tests ran at the end of the batch (Claude Code: `PostToolBatch` context), untrusted again after the file changed; `{:format {:auto :edit}}` (Claude Code): the written form was formatted and the model told so; `FORMWORK_TOOLS=eval,test` (Pi): the model used `clj_eval` and `clj_test` |
+| command line | real harness | clone and link: `doctor` reports "this installation"; `formwork mcp`: initialize, 6 tools listed |
+| secrets and private data | the product tree and every blob of every commit | none found |
+
+Install footprint, apparent size on disk (measured with clean installs):
+
+| | research-era (0.1.0) | 0.2.0 |
+|---|---:|---:|
+| Pi checkout | 214.7 MB (24.0 MB history) | 0.7 MB |
+| Claude Code marketplace clone | 214.2 MB | 0.7 MB |
+| Claude Code plugin copy, per version | 190.8 MB | 0.5 MB |
+| added by `formwork setup` (both) | clj-kondo 54.0 MB, cljfmt and its dependencies 5.1 MB | the same |
 
 Found by these runs and fixed: a session that started with a broken file made `formwork format`
 fail; `formwork check` used its own lint settings; a failure inside formwork could exit with the
-"usage" status.
+"usage" status (all three on a local git server before the move to GitHub). CI on GitHub found
+that the formatting tests relied on libraries already fetched on the test machine (now
+`bb test:setup`), and that with a JDK but no Clojure CLI formwork said "`clojure` was found".
 
-Still not covered: macOS and Windows (no machine to test on); the GitHub-hosted forms of the
-install commands (a local git server stood in for GitHub).
+Still not covered:
+- Pi and Claude Code on macOS;
+- WSL and Windows;
+- real Leiningen and kaocha runs;
+- Babashka versions before 1.13.231;
+- models other than the one local model.

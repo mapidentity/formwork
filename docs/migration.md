@@ -23,8 +23,9 @@ ls -l "$(command -v formwork)"
 
 ## Pi
 
-A research-era checkout contains the research history (about 23 MB). `pi update --extensions`
-moves it to the new history, but the old objects stay on disk. Reinstall instead:
+A research-era checkout holds the research history and results: about 215 MB on disk, against
+0.7 MB now. `pi update --extensions` moves it to the new history, but the old history (24 MB)
+stays on disk. Reinstall instead:
 
 ```sh
 pi remove git:github.com/mapidentity/formwork
@@ -49,8 +50,9 @@ claude plugin install formwork@formwork
 ```
 
 `claude plugin marketplace update formwork` followed by `claude plugin update formwork@formwork`
-also moves an existing install from 0.1.0 to 0.2.0. Uninstalling leaves old versions in
-`~/.claude/plugins/cache/formwork/`, which can be deleted.
+also moves an existing install from 0.1.0 to 0.2.0. Both ways leave the 0.1.0 copy (about
+190 MB, as it holds the research results) in `~/.claude/plugins/cache/formwork/formwork/0.1.0`,
+which can be deleted.
 
 If you added formwork's hooks to `~/.claude/settings.json` or `.claude/settings.json` by hand
 (the `"command": "formwork hook"` entries from `adapters/claude-code/settings.json`), remove
