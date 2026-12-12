@@ -183,10 +183,11 @@ Common options: --project DIR (default: nearest project root above the current d
                         :let [text (slurp f)
                               root (project-root opts f)
                               cfg (:config (project/context root opts))
-                              r (check/change {:path (rel root f) :old-text nil :new-text text :repair? false
-                                               :project (project/kondo-project root)
-                                               :lint? (boolean (config/value cfg :lint/enabled))
-                                               :report (config/value cfg :lint/report)})]]
+                              r (check/change (merge {:path (rel root f) :old-text nil :new-text text :repair? false
+                                                      :project (project/kondo-project root)
+                                                      :lint? (boolean (config/value cfg :lint/enabled))
+                                                      :report (config/value cfg :lint/report)}
+                                                     (project/nesting-opts root cfg)))]]
                     {:path f :status (:status r) :note (:note r)})
           bad (filter :note results)]
       {:status (if (some #(= :unreadable (:status %)) results) :unreadable (if (seq bad) :failed :ok))

@@ -4,6 +4,24 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## Unreleased
+
+### Fixed
+
+- **A repair no longer swallows lines the change left behind.** When an agent replaced the
+  first line of a multi-line form with a complete new one and left the old continuation lines
+  to delete next, the repair re-derived the closers from those stale lines: it reopened the new
+  form and pulled them in. The result read, but meant something nobody wrote. Now, with the text
+  before the change, a repair that would put lines the change did not touch inside a form the
+  change wrote complete is not made. The note names those lines, the form, and the two ways out
+  (delete them, or make the suggested change). Replayed on the research's judged repairs: 3 of
+  11 wrong repairs refused, none of 113 right ones (`test/quality/repair_replay.clj`).
+- **Nesting notes accept the project formatter's layout.** A disagreement between indentation
+  and delimiters that the project's formatter itself produces is not reported: zprint indents
+  an argument after a list head, and a binding value on the line after a destructuring map,
+  further than the indentation rule allows. In a zprint project without the zprint library,
+  nesting notes are off until `formwork setup` fetches it.
+
 ## 0.2.0 — 2026-12-12
 
 The first public release of formwork as a standalone product: an early release, not a

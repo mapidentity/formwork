@@ -174,6 +174,16 @@
      :formatted (vec (keep :formatted results))
      :skipped (vec (keep :skipped results))}))
 
+(defn layout-fn
+  "A function from Clojure text to `formatter`'s layout of it (nil when the formatter fails on
+   that text), or nil when the formatter cannot be used here. It never downloads: a library that
+   is not installed means nil. Used to tell a layout the project's formatter makes from a nesting
+   mistake (formwork.check). `opts` as for `format-text`: :root, :formatter-config."
+  [formatter opts]
+  (when (and (#{:cljfmt :zprint} formatter) (= :ok (load-engine! formatter)))
+    (let [f (formatter-fn formatter opts)]
+      (fn [text] (try (f text) (catch Throwable _ nil))))))
+
 (defn describe-formatter
   "A short name of the formatter and its configuration source for notes."
   [formatter {:keys [formatter-config]}]

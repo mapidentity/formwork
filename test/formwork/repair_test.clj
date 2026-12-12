@@ -113,6 +113,63 @@
   (testing "an unterminated string is not a delimiter problem"
     (is (= :failed (:status (repair/repair "(defn f [x]\n  (str \"abc x)\n"))))))
 
+(deftest untouched-lines-test
+  ;; with the text before the change, a repair may not pull lines the change did not touch into
+  ;; a form the change wrote complete
+  (testing "a new line written complete, the old continuation lines left to delete next"
+    (let [before (str "(defn total [order]\n"
+                      "  (let [items (:items order)\n"
+                      "        price (reduce +\n"
+                      "                      (map :price items))\n"
+                      "        tax (* price 0.21)]\n"
+                      "    (+ price tax)))\n")
+          after (str "(defn total [order]\n"
+                     "  (let [items (:items order)\n"
+                     "        price (sum-prices items)\n"
+                     "        ;; to delete\n"
+                     "                      (map :price items))\n"
+                     "        tax (* price 0.21)]\n"
+                     "    (+ price tax)))\n")
+          r (repair/repair after "a.clj" {:before before})]
+      (is (= :failed (:status r)))
+      (is (= :swallows-untouched (:why r)))
+      (is (= {:lines [5] :form {:line 3 :text "(sum-prices items)"}} (:swallowed r)))
+      (is (= "line 3: removed `)`" (:proposed r)))
+      (is (= (str "Not repaired automatically: the indentation calls for line 3: remove `)`, but that would put line 5, "
+                  "which this change did not touch, inside `(sum-prices items)` (line 3), a form the change wrote complete. "
+                  "If line 5 is left over from before, delete it; if it belongs inside that form, make that change yourself.")
+             (repair/describe-refusal r)))
+      (is (= :repaired (:status (repair/repair after "a.clj"))) "without the text before, as before")))
+  (testing "a new test written complete over the first line of an old one"
+    (let [before "(deftest a-test\n  (let [x 1]\n    (is (= 1 x))))\n"
+          after "(deftest b-test\n  (is (= 2 2)))\n  (let [x 1]\n    (is (= 1 x))))\n"
+          r (repair/repair after "a_test.clj" {:before before})]
+      (is (= :swallows-untouched (:why r)))
+      (is (= {:lines [3 4] :form {:line 1 :text "(deftest b-test"}} (:swallowed r)))
+      (is (str/includes? (repair/describe-refusal r) "If lines 3–4 are left over from before, delete them; if they belong inside"))))
+  (testing "repairs that keep the lines the change did not touch where they were still happen"
+    (let [before "(defn f [x]\n  (let [y (inc x)]\n    (foo y)\n    (bar y)))\n"]
+      (is (= "(defn f [x]\n  (let [y (inc x)]\n    (foo (baz y))\n    (bar y)))\n"
+             (:text (repair/repair "(defn f [x]\n  (let [y (inc x)]\n    (foo (baz y)\n    (bar y)))\n" "a.clj" {:before before})))
+          "a closer missing on the changed line"))
+    (let [before "(defn f [x]\n  (let [y 1]\n    (foo y)))\n"]
+      (is (= "(defn f [x]\n  (let [y 2]\n    (foo y)))\n"
+             (:text (repair/repair "(defn f [x]\n  (let [y 2])\n    (foo y)))\n" "a.clj" {:before before})))
+          "a closer too many on a rewritten line whose form keeps its head and name"))
+    (let [before "(deftest t\n  (let [app (make)]\n    (is (= 1 (foo app)))))\n"]
+      (is (= "(deftest t\n    (is (= 1 (foo app))))\n"
+             (:text (repair/repair "(deftest t\n    (is (= 1 (foo app)))))\n" "a_test.clj" {:before before})))
+          "a wrapping form removed, its closer forgotten"))
+    (let [before "(defn f [x]\n  (foo x)\n  (bar x))\n"]
+      (is (= "(defn f [x]\n  (foo x)\n  (bar x))\n\n(defn g [y]\n  (h y))\n"
+             (:text (repair/repair (str before "\n(defn g [y]\n  (h y)))\n") "a.clj" {:before before})))
+          "a new form with a closer too many"))
+    (is (= :repaired (:status (repair/repair "(defn f [x]\n  (let [y (g x)])\n    (h y)))\n" "a.clj"
+                                             {:before "(defn f [x]\n  (let [y (g x)]\n    (h y)))\n"})))
+        "the edit added the closer, but the form it reopens held those lines before"))
+  (testing "a text before that does not read is no evidence"
+    (is (= :repaired (:status (repair/repair "(defn f [x]\n  (h x)))\n" "a.clj" {:before "(defn f [x]\n  (h x\n"}))))))
+
 (deftest block-scoped-repair-test
   (testing "healthy blocks are kept byte-for-byte, even when their indentation is misleading"
     (let [healthy "(defn g []\n  (if 1\n    2\n  3))\n"       ; valid, but parinfer would restructure it

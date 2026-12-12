@@ -10,6 +10,7 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [formwork.files :as files]
+            [formwork.infer :as infer]
             [formwork.lint :as lint]
             [formwork.repair :as repair]))
 
@@ -20,15 +21,17 @@
 
 (defn syntax
   "Step 1+2. Returns {:status :ok}, {:status :repaired :text … :summary …} or
-   {:status :unreadable :error … :message …}."
-  [text {:keys [repair? path] :or {repair? true}}]
+   {:status :unreadable :error … :message … :refusal …}. `old-text`, the text before the change,
+   keeps a repair from swallowing lines the change did not touch (formwork.repair/repair)."
+  [text {:keys [repair? path old-text] :or {repair? true}}]
   (let [r (if repair?
-            (repair/repair text path)
+            (repair/repair text path {:before old-text})
             (if-let [e (repair/check text path)] {:status :failed :error e} {:status :ok}))]
     (case (:status r)
       :ok r
       :repaired r
-      :failed {:status :unreadable :error (:error r) :why (:why r) :message (repair/describe (:error r))})))
+      :failed (cond-> {:status :unreadable :error (:error r) :why (:why r) :message (repair/describe (:error r))}
+                (repair/describe-refusal r) (assoc :refusal (repair/describe-refusal r))))))
 
 (defn repair-note
   "Tells the agent exactly what an automatic repair changed and shows the affected lines as
@@ -54,6 +57,16 @@
           after (lint/lint-text new-text path project)]
       (lint/actionable (lint/new-findings before after) (select-keys opts [:report])))))
 
+(defn- formatter-layout?
+  "Does the project's formatter lay the form around nesting note `m` out with the same
+   disagreement? Then it is the project's layout, not a mistake. `layout` gives the formatter's
+   layout of a text (nil when it cannot)."
+  [layout text path m]
+  (when layout
+    (when-let [b (last (filter #(<= (:line %) (dec (:line m))) (infer/blocks text)))]
+      (when-let [laid (layout (:text b))]
+        (contains? (set (map :key (repair/indentation-mismatches laid path))) (:key m))))))
+
 (defn change
   "Checks a proposed change of `path` from `old-text` (nil = new file) to `new-text`.
 
@@ -62,27 +75,33 @@
             :lint?    report new diagnostics (default true)
             :report   which findings to report, by tier or level (formwork.lint; default
                       #{:broken :suspicious})
+            :layout   a function from Clojure text to the project formatter's layout of it
+                      (nil when it cannot tell): a nesting note is dropped when the formatter
+                      lays the form out with the same disagreement
+            :nesting? report nesting notes at all (default true)
 
    Returns {:text      the text to write (repaired if needed)
             :status    :ok | :repaired | :unreadable | :skipped
             :note      text for the agent, or nil when there is nothing to say
             :findings  new diagnostics}"
-  [{:keys [path old-text new-text lint?] :or {lint? true} :as opts}]
+  [{:keys [path old-text new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
   (if-not (clojure-file? path)
     {:text new-text :status :skipped}
-    (let [{:keys [status text summary message changes why]} (syntax new-text opts)
+    (let [{:keys [status text summary message changes why refusal]} (syntax new-text opts)
           final (if (= :repaired status) text new-text)
           findings (when (and lint? (not= :unreadable status))
                      (diagnostics (assoc opts :new-text final)))
           ;; only report nesting/indentation disagreements the change introduced
-          mismatches (when (and lint? (= :ok status))
+          mismatches (when (and lint? nesting? (= :ok status))
                        (let [before (set (map :key (when old-text (repair/indentation-mismatches old-text path))))]
-                         (seq (remove #(before (:key %)) (repair/indentation-mismatches final path)))))
+                         (seq (remove #(or (before (:key %)) (formatter-layout? layout final path %))
+                                      (repair/indentation-mismatches final path)))))
           broken (count (filter #(= :broken (:tier %)) findings))
           parts [(case status
                    :repaired (repair-note text summary changes)
                    :unreadable (str "WARNING: this file does not read as Clojure — " message
-                                    ". Nothing in it can be loaded until this is fixed.")
+                                    ". Nothing in it can be loaded until this is fixed."
+                                    (when refusal (str "\n" refusal)))
                    nil)
                  (when mismatches
                    (str "Check the nesting — the code reads, but indentation and delimiters disagree: "

@@ -331,3 +331,65 @@ Still not covered:
 - real Leiningen and kaocha runs;
 - Babashka versions before 1.13.231;
 - models other than the one local model.
+
+## 7. After 0.2.0
+
+### A field report
+
+One team ran 0.2.0's Pi adapter in a production code base: zprint-formatted, a JVM project with
+Datomic, a local Qwen model, seven tasks, one run each, against their own Clojure tools and
+against neither. All three setups passed 7 of 7. With formwork the worker saw 1 reader error
+(11 and 21 in the other setups) and checked brackets by hand 3 times (5 and 22); time did not
+differ beyond the spread between runs. What formwork said: 7 new clj-kondo findings, all real;
+12 repairs, one wrong; 2 nesting notes, both on code zprint had laid out. **[measured, by that
+team]** The wrong repair cost more than its turns: the worker undid it, then made its edits to
+that file with Python in bash for the rest of the task.
+
+### Repairs that swallow lines the change did not touch **[measured]**
+
+The wrong repair: the worker replaced the first line of a multi-line binding with a complete new
+one and left the old continuation lines behind a comment, to delete them next. Inference from
+their (stale) indentation removed the `)` of the new line, so they became its arguments.
+
+The rule: with the text before the change, lines the change did not touch are found (common
+first and last lines, then a longest common subsequence of the lines between, up to 250,000 line
+pairs). A repair is refused when it would put such a line inside a form the change wrote
+complete, opened and closed in one run of changed lines, unless the line was inside a form with
+the same head and name before (`(let [y 1]` rewritten as `(let [y 2])` keeps its body).
+Removing a wrapping form, adding one, and miscounted closers on changed lines are repaired as
+before.
+
+The research had replayed broader refusal rules (the edit took away more openers than closers;
+it deleted a line that opens a form) and rejected them: the narrowest refused 10 right repairs
+to catch 4 wrong ones. This one, replayed with `test/quality/repair_replay.clj` on the same 125
+judged repairs after exact-text edits (one turn cannot be rebuilt): **3 of 11 wrong repairs
+refused, 0 of 113 right ones**, plus the field report's case. The three are new tests or
+`testing` forms written complete over the first line of an old one. Cost: matching the lines
+takes about 100 ms at the limit, only when a repair is about to be made. Without a text before
+(a new file, no snapshot) nothing changes.
+
+### Nesting notes and the project's formatter **[tested]**
+
+The note rests on parinfer's rule: a line indented right of an opener is inside that form. zprint
+breaks it on purpose in two common layouts: the argument after a list head (`((fn …)` then the
+argument two places in) and a binding value on the line after a long destructuring map. Both
+reproduce with zprint's default settings. A note is now dropped when the project's formatter,
+laying out the same top-level form, produces the same disagreement; two real nesting mistakes
+are still reported (`check_test.clj`). zprint loads in about 130 ms in Babashka, paid only when a
+note would otherwise be shown. Without the zprint library a zprint project gets no nesting notes:
+formwork could not tell its layouts from mistakes.
+
+### Open from the same report
+
+- The Pi adapter decides once, from the working directory, whether it is in a Clojure project. At
+  a monorepo root it stays off. The command line repairs a module's file from there, but the
+  module has no snapshot, so its old clj-kondo findings are reported as new; the Claude Code hook
+  checks no shell commands there. Needed: activation per file, the text before an edit passed by
+  the adapter, snapshots of the modules below the working directory.
+- Changes by tools other than the harness's own edit and write tools (MCP edit tools) are seen
+  only at the next shell command. `after-command` with nothing changed takes about 90 ms on a
+  500-file project, cheap enough after every tool that is not known to be read-only.
+- Pi has no counterpart of the Claude Code Stop hook, which keeps the agent working while a
+  changed file does not read. Pi can continue a run from `agent_end`.
+- A REPL that is the project's running process (nREPL), not a second one formwork starts: opt-in
+  per project, reloading the project's way, and first only to say "your change did not load".

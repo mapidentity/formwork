@@ -232,6 +232,149 @@
        (str/join ", " (remove nil? [(when removed (str "removed `" removed "`"))
                                     (when added (str "added `" added "`"))]))))
 
+;; ---------------------------------------------------------------------------------------
+;; Lines the change did not touch.
+;;
+;; Indentation is good evidence for the lines an agent just wrote next to code that was there
+;; before: the old lines sit where they belong. It is bad evidence for old lines the agent has
+;; not dealt with yet. An agent that replaces the first line of a multi-line form with a
+;; complete new one, and leaves the old continuation lines to delete in its next step, leaves
+;; those lines indented for a form that is gone. Inferring from them reopens the agent's new
+;; form and swallows the leftovers: the result reads, and means something nobody wrote.
+;; So a repair is refused when it would put a line the change did not touch inside a form the
+;; change wrote complete (opened and closed it), unless the line was inside a form with the same
+;; head and name before. Replayed on 124 judged repairs of the research and one field report:
+;; it refuses 4 of 12 wrong repairs and none of 113 right ones (docs/DESIGN.md).
+
+(defn- clip [s n] (let [s (str/trim (str s))] (if (> (count s) n) (str (subs s 0 n) "…") s)))
+
+(def ^:private lcs-cells
+  "Above this many line pairs between the common start and end of two texts, the lines between
+   are taken as changed rather than matched (a longest common subsequence costs time and memory
+   in proportion)."
+  250000)
+
+(defn- untouched-lines
+  "{new-line old-line}, 0-based, for the lines of `new` that the change from `old` left as they
+   were: the common first and last lines, and a longest common subsequence of the lines between."
+  [^String old ^String new]
+  (let [a (str/split old #"\n" -1)
+        b (str/split new #"\n" -1)
+        n (count a) m (count b)
+        p (loop [k 0] (if (and (< k n) (< k m) (= (a k) (b k))) (recur (inc k)) k))
+        s (loop [k 0] (if (and (< (+ p k) n) (< (+ p k) m) (= (a (- n 1 k)) (b (- m 1 k)))) (recur (inc k)) k))
+        am (subvec a p (- n s))
+        bm (subvec b p (- m s))
+        x (count am) y (count bm)
+        middle (when (and (pos? x) (pos? y) (<= (* x y) lcs-cells))
+                 (let [w (inc y)
+                       t (long-array (* (inc x) w))
+                       at (fn [i j] (aget t (+ (* i w) j)))]
+                   (doseq [i (range (dec x) -1 -1) j (range (dec y) -1 -1)]
+                     (aset t (+ (* i w) j) (long (if (= (am i) (bm j))
+                                                   (inc (at (inc i) (inc j)))
+                                                   (max (at (inc i) j) (at i (inc j)))))))
+                   (loop [i 0 j 0 acc {}]
+                     (cond (or (>= i x) (>= j y)) acc
+                           (= (am i) (bm j)) (recur (inc i) (inc j) (assoc acc (+ p j) (+ p i)))
+                           (>= (at (inc i) j) (at i (inc j))) (recur (inc i) j acc)
+                           :else (recur i (inc j) acc)))))]
+    (merge (into {} (map (juxt identity identity)) (range p))
+           (into {} (map (fn [k] [(- m 1 k) (- n 1 k)])) (range s))
+           middle)))
+
+(defn- code-tokens
+  "The tokens of `text` except whitespace and comments; an opening delimiter carries :head and
+   :name, the texts of the first two tokens inside it (`defn` and `total` of `(defn total`)."
+  [^String text]
+  (let [code (filterv #(not (#{:ws :nl :comment} (:t %))) (infer/lex text))
+        token-text (fn [t] (when t (if (#{:open :close} (:t t)) (str (:ch t)) (subs text (:s t) (:e t)))))]
+    (vec (map-indexed (fn [k t]
+                        (if (= :open (:t t))
+                          (assoc t :head (token-text (get code (inc k))) :name (token-text (get code (+ k 2))))
+                          t))
+                      code))))
+
+(defn- enclosing
+  "{line [opener ..]}: for each line whose first token is not a closing delimiter, the forms
+   around that token, outermost first. For text that reads."
+  [tokens]
+  (loop [ts tokens, stack [], seen #{}, acc {}]
+    (if-let [{:keys [line t] :as tok} (first ts)]
+      (let [acc (if (or (seen line) (= :close t)) acc (assoc acc line stack))
+            seen (conj seen line)]
+        (case t
+          :open (recur (rest ts) (conj stack tok) seen acc)
+          :close (recur (rest ts) (if (seq stack) (pop stack) stack) seen acc)
+          (recur (rest ts) stack seen acc)))
+      acc)))
+
+(def ^:private closer-of {\( \) \[ \] \{ \}})
+
+(defn- written-complete
+  "The openers, as [line col], that lie on changed lines and are closed within the same run of
+   changed lines: the forms the change wrote complete."
+  [tokens changed?]
+  (loop [ts tokens, stack [], prev nil, acc #{}]
+    (if-let [{:keys [line] :as tok} (first ts)]
+      (if-not (changed? line)
+        (recur (rest ts) [] line acc)
+        (let [stack (if (and prev (some #(not (changed? %)) (range (inc prev) line))) [] stack)]
+          (case (:t tok)
+            :open (recur (rest ts) (conj stack tok) line acc)
+            :close (if (and (seq stack) (= (:ch tok) (closer-of (:ch (peek stack)))))
+                     (recur (rest ts) (pop stack) line (conj acc [(:line (peek stack)) (:col (peek stack))]))
+                     (recur (rest ts) stack line acc))
+            (recur (rest ts) stack line acc))))
+      acc)))
+
+(defn- swallowed
+  "When `fixed` (the repair of `new`, which a change made from `old`) puts lines the change did
+   not touch inside a form the change wrote complete, and they were not inside a form with the
+   same head and name in `old`: {:lines [n ..] :form {:line n :text s}}, 1-based. Else nil.
+   `in-scope?` limits the check to the lines (0-based) of the re-inferred blocks."
+  [old new fixed in-scope?]
+  (let [u (untouched-lines old new)
+        new->old u
+        old->new (into {} (map (fn [[k v]] [v k])) u)
+        complete (written-complete (code-tokens new) #(not (contains? new->old %)))
+        before (enclosing (code-tokens old))
+        after (enclosing (code-tokens fixed))
+        id-old (fn [o] (if-let [i (old->new (:line o))] [:kept i (:col o)] [:written (:ch o) (:head o) (:name o)]))
+        id-new (fn [o] (if (contains? new->old (:line o)) [:kept (:line o) (:col o)] [:written (:ch o) (:head o) (:name o)]))
+        hits (for [[i j] (sort new->old)
+                   :when (and (in-scope? i) (contains? after i) (contains? before j))
+                   :let [was (set (map id-old (before j)))
+                         form (some #(when (and (complete [(:line %) (:col %)]) (not (was (id-new %)))) %)
+                                    (after i))]
+                   :when form]
+               [i form])]
+    (when-let [[[_ form]] (seq hits)]
+      (let [line (nth (str/split new #"\n" -1) (:line form) "")]
+        {:lines (vec (for [[i f] hits :when (= f form)] (inc i)))
+         :form {:line (inc (:line form))
+                :text (clip (subs line (min (:col form) (count line))) 40)}}))))
+
+(defn- line-list [ns]
+  (let [ns (vec (distinct ns))
+        contiguous? (= ns (vec (range (first ns) (inc (peek ns)))))]
+    (cond (= 1 (count ns)) (str "line " (first ns))
+          contiguous? (str "lines " (first ns) "–" (peek ns))
+          (> (count ns) 4) (str "lines " (str/join ", " (take 4 ns)) " and " (- (count ns) 4) " more")
+          :else (str "lines " (str/join ", " ns)))))
+
+(defn describe-refusal
+  "The sentences that explain a repair refused because it would swallow lines the change did not
+   touch (a :failed result with :why :swallows-untouched), or nil."
+  [{:keys [why swallowed proposed]}]
+  (when (= :swallows-untouched why)
+    (let [{:keys [lines form]} swallowed
+          [they them are belong] (if (next lines) ["they" "them" "are" "belong"] ["it" "it" "is" "belongs"])]
+      (str "Not repaired automatically: the indentation calls for " (str/replace proposed #"\badded\b|\bremoved\b" {"added" "add" "removed" "remove"})
+           ", but that would put " (line-list lines) ", which this change did not touch, inside `" (:text form)
+           "` (line " (:line form) "), a form the change wrote complete. If " (line-list lines) " " are
+           " left over from before, delete " them "; if " they " " belong " inside that form, make that change yourself."))))
+
 (defn repair
   "Tries to repair `text` when it has a delimiter error.
 
@@ -242,6 +385,7 @@
       :summary \"line 12: added `)`; line 20: removed `]`, added `)`\"
       :blocks [{:line n} ..]}                              top-level blocks that were re-inferred
      {:status :failed :error <check result> :why keyword}  not repairable deterministically
+       (with :why :swallows-untouched also :swallowed and :proposed, see `describe-refusal`)
 
    A repair is accepted only if the original has a delimiter error, every block that does
    not read can be re-inferred from its indentation by rewriting closing delimiters at line
@@ -249,10 +393,14 @@
    one miscounted run of closers, or one closer in the wrong place), and the result reads.
    Disagreement between indentation and delimiters in many places means something else is
    wrong - a broken string or character literal, pasted text, stale indentation - and
-   balancing would only hide it."
+   balancing would only hide it.
+
+   With `before`, the text before the change (when it reads), a repair is also refused when it
+   would put lines the change did not touch inside a form the change wrote complete (see
+   `swallowed`)."
   ([text] (repair text nil))
   ([text filename] (repair text filename nil))
-  ([text filename {:keys [max-lines-per-block] :or {max-lines-per-block 2}}]
+  ([text filename {:keys [max-lines-per-block before] :or {max-lines-per-block 2}}]
    (let [err (check text filename)
          fail (fn [why] {:status :failed :error err :why why})]
      (cond
@@ -272,17 +420,23 @@
            (some? (check fixed filename)) (fail :still-unreadable)
            :else
            (let [changes (vec (for [b broken, c (:changes (:inferred b))]
-                                (update c :line + (:line b) 1)))]
-             {:status :repaired
-              :text fixed
-              :blocks (mapv #(hash-map :line (inc (:line %))) broken)
-              :changes changes
-              :summary (str/join "; " (map describe-change changes))})))))))
+                                (update c :line + (:line b) 1)))
+                 summary (str/join "; " (map describe-change changes))
+                 in-scope (set (for [b broken
+                                     k (range (:line b) (+ (:line b) (count (str/split (:text b) #"\n" -1))))]
+                                 k))
+                 swallow (when (and (string? before) (nil? (check before filename)))
+                           (swallowed before text fixed in-scope))]
+             (if swallow
+               (assoc (fail :swallows-untouched) :swallowed swallow :proposed summary)
+               {:status :repaired
+                :text fixed
+                :blocks (mapv #(hash-map :line (inc (:line %))) broken)
+                :changes changes
+                :summary summary}))))))))
 
 ;; ---------------------------------------------------------------------------------------
 ;; Indentation mismatches in text that reads.
-
-(defn- clip [s n] (let [s (str/trim (str s))] (if (> (count s) n) (str (subs s 0 n) "…") s)))
 
 (defn- mismatch
   "Describes the first disagreement in a block. `lines` are the block's lines, `base` its

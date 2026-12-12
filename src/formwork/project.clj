@@ -14,6 +14,7 @@
             [formwork.config :as config]
             [formwork.discovery :as discovery]
             [formwork.files :as files]
+            [formwork.format :as fmt]
             [formwork.lint :as lint]
             [formwork.repl :as repl]
             [formwork.runtime :as runtime]
@@ -257,6 +258,19 @@
     (when (= :written r) (remember! project-root rel))
     r))
 
+(defn nesting-opts
+  "How nesting notes are judged in a project (options of formwork.check/change): `:layout`, the
+   project formatter's layout of a text, loaded only when a note would be shown; `:nesting?`
+   false in a zprint project whose zprint library is not installed, because zprint's own
+   layouts (a binding value on the next line, an argument after a list head) contradict the
+   indentation rule the notes rest on, and formwork could not tell them from mistakes."
+  [project-root cfg]
+  (let [formatter (config/value cfg :format/formatter)
+        engine (delay (fmt/layout-fn formatter {:root project-root
+                                                 :formatter-config (get-in (inventory project-root) [:formatters formatter :config])}))]
+    {:nesting? (not (and (= :zprint formatter) (not (fmt/installed? :zprint))))
+     :layout (fn [text] (when-let [f @engine] (f text)))}))
+
 (defn check-file!
   "Checks Clojure file `rel` after a change: repairs it in place when that is safe, refreshes
    the analysis cache and returns the formwork.check/change result. The baseline for 'new'
@@ -267,10 +281,11 @@
         old-text (or before (snapshot-text project-root rel))
         project (kondo-project project-root)
         cfg (:config (context project-root))
-        r (check/change {:path rel :old-text old-text :new-text new-text :project project
-                         :repair? repair?
-                         :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
-                         :report (config/value cfg :lint/report)})
+        r (check/change (merge {:path rel :old-text old-text :new-text new-text :project project
+                                :repair? repair?
+                                :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
+                                :report (config/value cfg :lint/report)}
+                               (nesting-opts project-root cfg)))
         written (when (= :repaired (:status r)) (files/write-source! f new-text (:text r)))
         r (cond
             (or (nil? written) (= :written written)) r

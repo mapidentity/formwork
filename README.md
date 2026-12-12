@@ -104,8 +104,8 @@ Upgrading from an installation made before 0.2.0? See [docs/migration.md](docs/m
 
 | | default | what the agent sees |
 |---|---|---|
-| **Delimiter repair** | on | when a changed file does not read: closing delimiters re-derived from the indentation, every changed line shown. Repair happens only at line ends, only in forms that do not read, only when unambiguous. Otherwise the reader's message with its position, and for a missing string quote, where it most likely is |
-| **Nesting note** | on | the file reads, but indentation and delimiters disagree: which line, which form |
+| **Delimiter repair** | on | when a changed file does not read: closing delimiters re-derived from the indentation, every changed line shown. Repair happens only at line ends, only in forms that do not read, only when unambiguous, and never so that lines the change did not touch end up inside a form the change wrote complete. Otherwise the reader's message with its position, and for a missing string quote, where it most likely is |
+| **Nesting note** | on | the file reads, but indentation and delimiters disagree: which line, which form. Not where the project's formatter lays the code out that way |
 | **Diagnostics** | on | the clj-kondo findings *this change introduced*, as the project's configuration reports them: what will not compile or run, and what is very likely a bug. No style findings, nothing that was there before |
 | **Bounded execution** | on | test runs and evaluations end at a deadline, values print with limits, and reports are condensed. A JVM test run that stalls is stopped, with what each thread waits for |
 
@@ -241,6 +241,7 @@ bb test:integration     # end to end: real projects, the real launcher, no Java 
 bb test:pi              # the Pi extension through Pi's extension API (needs Node.js and Pi; no model)
 bb test/perf/overhead.clj        # formwork's own overhead on small, medium and large projects
 bb --config bb.edn test/quality/runaway_strings.clj [DIR...]   # how well missing quotes are located
+bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's judged repairs, repaired again
 ```
 
 - [docs/DESIGN.md](docs/DESIGN.md): design decisions and their evidence.
