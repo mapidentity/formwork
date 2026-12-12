@@ -1,7 +1,8 @@
 (ns formwork.test-runner
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
-            [clojure.test :as t]))
+            [clojure.test :as t]
+            [formwork.format :as fmt]))
 
 (defn- test-nses []
   (->> (fs/glob "test" "**/*_test.clj")
@@ -12,6 +13,10 @@
        sort))
 
 (defn- run-nses [nses]
+  (when-let [missing (seq (remove fmt/installed? [:cljfmt :zprint]))]
+    (println (str "The tests need the " (str/join " and " (map name missing))
+                  " librar" (if (next missing) "ies" "y") ": run `bb test:setup` once (it fetches them from Clojars)."))
+    (System/exit 1))
   (apply require nses)
   (let [{:keys [fail error]} (apply t/run-tests nses)]
     (when (pos? (+ fail error)) (System/exit 1))))

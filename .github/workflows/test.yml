@@ -26,6 +26,8 @@ jobs:
           bash "$RUNNER_TEMP/install-kondo" --dir "$HOME/.local/bin" --version 2026.12.07
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: bb --version && clj-kondo --version && uname -a
+      - name: Formatter libraries for the tests
+        run: bb test:setup
       - name: Unit tests
         shell: bash
         run: bb test 2>&1 | tee unit.log; exit "${PIPESTATUS[0]}"

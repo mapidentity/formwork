@@ -18,8 +18,9 @@ when the version number changes. Work happens on branches, and `main` receives f
 
 ## Checklist
 
-1. **Tests**, on a machine with Babashka, clj-kondo and cljfmt (`formwork setup`):
+1. **Tests**, on a machine with Babashka and clj-kondo:
    ```sh
+   bb test:setup    # once: the cljfmt and zprint libraries the formatting tests use
    bb test && bb test:integration && bb test:pi
    clj-kondo --lint src test
    ```

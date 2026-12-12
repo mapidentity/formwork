@@ -2,11 +2,14 @@
   (:require [clojure.test :refer [deftest is testing]]
             [formwork.format :as fmt]))
 
-(def ^:private cljfmt? (= :ok (#'fmt/load-engine! :cljfmt)))
+(def ^:private cljfmt?
+  "The runner stops before the tests when the library is missing (`bb test:setup`); this guard
+   is for running the namespace on its own."
+  (= :ok (#'fmt/load-engine! :cljfmt)))
 
 (deftest changed-forms-only
   (if-not cljfmt?
-    (println "skipped: cljfmt not installed (formwork setup)")
+    (println "skipped: cljfmt not installed (bb test:setup)")
     (let [text "(ns a)\n\n(defn f [x]\n(inc x))\n\n(defn g [y]\n(dec y))\n"]
       (testing "only the forms that differ from the baseline are formatted"
         (let [r (fmt/format-text text {:formatter :cljfmt :baseline "(ns a)\n\n(defn f [x]\n(inc x))\n\n(defn g [y] y)\n"})]
