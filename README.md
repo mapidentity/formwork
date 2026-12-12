@@ -1,7 +1,7 @@
 # formwork
 
-Formwork is a lightweight, model-agnostic tooling layer that gives AI coding agents automatic
-Clojure syntax repair, actionable diagnostics, and bounded execution.
+Formwork is a lightweight, model- and harness-agnostic tooling layer that provides AI coding
+agents with automatic Clojure syntax repair, project-aware diagnostics, and bounded execution.
 
 > *Formwork*: the temporary mould that holds concrete in shape while it sets. Here: the tooling
 > that holds forms in shape while a model writes them.

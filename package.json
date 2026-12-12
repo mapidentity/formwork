@@ -1,7 +1,7 @@
 {
     "name": "@mapidentity/formwork",
     "version": "0.2.0",
-    "description": "Formwork is a lightweight, model-agnostic tooling layer that gives AI coding agents automatic Clojure syntax repair, actionable diagnostics, and bounded execution.",
+    "description": "Formwork is a lightweight, model- and harness-agnostic tooling layer that provides AI coding agents with automatic Clojure syntax repair, project-aware diagnostics, and bounded execution.",
     "license": "MIT",
     "homepage": "https://github.com/mapidentity/formwork",
     "repository": {

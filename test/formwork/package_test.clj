@@ -1,6 +1,6 @@
 (ns formwork.package-test
-  "The distribution files agree with each other: one version everywhere, and every path a
-   harness is told about exists."
+  "The distribution files agree with each other: one version and one description everywhere,
+   and every path a harness is told about exists."
   (:require [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -16,6 +16,17 @@
     (testing "the Pi package, the Claude Code plugin and formwork report the same version"
       (is (= cli/version (:version pkg)))
       (is (= cli/version (:version plugin))))))
+
+(deftest one-description
+  (testing "the README's first paragraph is the description in every manifest (RELEASING.md)"
+    (let [readme (-> (slurp "README.md") (str/split #"\n\n") second (str/replace #"\s+" " ") str/trim)
+          market (read-json ".claude-plugin/marketplace.json")]
+      (is (str/starts-with? readme "Formwork is "))
+      (doseq [d [(:description (read-json "package.json"))
+                 (:description (read-json ".claude-plugin/plugin.json"))
+                 (:description market)
+                 (-> market :plugins first :description)]]
+        (is (str/starts-with? d readme) d)))))
 
 (deftest paths-exist
   (testing "the Pi extension named in package.json"

@@ -35,11 +35,34 @@ when the version number changes. Work happens on branches, and `main` receives f
 4. **Plugin**: `claude plugin validate .` passes.
 5. **Overhead** (when hooks or the snapshot changed): `bb test/perf/overhead.clj`. Compare with
    `docs/DESIGN.md` §6.
-6. **Tag** the release commit `vX.Y.Z`, push the tag, and publish the changelog section as the
-   GitHub release notes. Pinned installs use the tag:
+6. **Tag** the release commit with an annotated tag `vX.Y.Z` and push the tag. A published tag
+   is never moved. Pinned installs use it:
    - `pi install git:github.com/mapidentity/formwork@vX.Y.Z`
    - `claude plugin marketplace add mapidentity/formwork#vX.Y.Z`
-7. **Install from GitHub** once with each harness and run `formwork doctor`.
+7. **Release notes** in `docs/releases/vX.Y.Z.md`: the description (below), the CHANGELOG
+   section with its links pointing at the tag, and the pinned install commands.
+8. **GitHub Release** from that file, with your own GitHub login (never a token taken from
+   another application). With the [GitHub CLI](https://cli.github.com), after `gh auth login`:
+   ```sh
+   gh release create vX.Y.Z --repo mapidentity/formwork --verify-tag --latest \
+     --title "formwork X.Y.Z" --notes-file docs/releases/vX.Y.Z.md
+   ```
+   Or in the browser: open `https://github.com/mapidentity/formwork/releases/new`, choose the
+   existing tag `vX.Y.Z`, title it `formwork X.Y.Z`, paste the file's content as the
+   description, leave "Set as a pre-release" unchecked and "Set as the latest release"
+   checked, and publish. (Pre-1.0 versions are ordinary releases. GitHub's pre-release flag is
+   for versions like `-rc.1`.)
+9. **Install from GitHub** once with each harness and run `formwork doctor`.
+
+## Description
+
+One sentence, the same in the README's first paragraph, `package.json`,
+`.claude-plugin/plugin.json` (followed by "Needs Babashka."), `.claude-plugin/marketplace.json`,
+the release notes and the repository's description on GitHub (repository settings, or
+`gh repo edit mapidentity/formwork --description "…"`):
+
+> Formwork is a lightweight, model- and harness-agnostic tooling layer that provides AI coding
+> agents with automatic Clojure syntax repair, project-aware diagnostics, and bounded execution.
 
 ## License
 
