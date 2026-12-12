@@ -286,6 +286,96 @@
         (is (str/includes? out "ArityException") "module a's own tests, which the edit broke")
         (is (str/includes? out "modules/a/src/a/core.clj:3:1"))))))
 
+(def ^:private old-warnings
+  "A file with two clj-kondo warnings from before the session."
+  "(ns app.core\n  (:require [clojure.string :as str]))\n\n(defn old-thing [x]\n  (let [unused 1]\n    (inc x)))\n")
+
+(deftest monorepo-root-without-a-project-file
+  (let [repo (project! "monoroot" {"app/deps.edn" "{:paths [\"src\"]}\n"
+                                   "app/.clj-kondo/config.edn" "{:linters {:unused-binding {:level :error}}}\n"
+                                   "app/src/app/core.clj" old-warnings
+                                   "libs/util/bb.edn" "{:paths [\"src\"]}\n"
+                                   "libs/util/src/util/text.clj" "(ns util.text)\n"
+                                   "README.md" "# a monorepo\n"})
+        core (str (fs/path repo "app/src/app/core.clj"))
+        post (fn [tool input] (hook repo {:hook_event_name "PostToolUse" :tool_name tool :tool_input input}))]
+    (fs/create-dirs (fs/path repo ".git"))
+    (testing "what an adapter asks first: not a project, but projects below it"
+      (let [c (json/parse-string (:out (fw repo ["config" "--json"])) true)]
+        (is (false? (:clojure-project c)))
+        (is (= ["app" "libs/util"] (:modules c)))
+      (is (str/includes? (:out (fw repo ["doctor"])) "Status: active (monorepo root)"))))
+    (testing "session start takes the root on"
+      (is (= 0 (:exit (hook repo {:hook_event_name "SessionStart"}))))
+      (is (seq (fs/glob (fs/path (:root *dirs*) "cache" "formwork") "monoroot-*/files.edn"))))
+    (testing "an edit: the warnings from before the session are not new"
+      (spit core "\n(defn new-thing [y]\n  (* 2 y))\n" :append true)
+      (is (= "" (:out (post "Edit" {:file_path "app/src/app/core.clj"})))))
+    (testing "a shell command: its changes are found, checked with their module's configuration, named from the root"
+      (spit core "\n(defn third [z]\n  (let [w 2]\n    z))\n" :append true)
+      (let [{:keys [out]} (post "Bash" {:command "sed -i ..."})]
+        (is (str/includes? out "app/src/app/core.clj"))
+        (is (str/includes? out "error: unused binding w") "app's own clj-kondo configuration")
+        (is (not (str/includes? out "unused binding unused")))))
+    (testing "a tool of an MCP server is a command, whatever path it was given"
+      (spit core "\n(defn fourth [v]\n  (let [q 2]\n    v))\n" :append true)
+      (is (str/includes? (:out (post "mcp__db__migrate" {:path "README.md"})) "unused binding q")))
+    (testing "stopping with a changed file that does not read keeps the agent working, once"
+      (spit core "(defn broken [x]\n  \"unfinished)\n" :append true)
+      (let [{:keys [json]} (hook repo {:hook_event_name "Stop"})]
+        (is (= "block" (:decision json)))
+        (is (str/includes? (:reason json) "app/src/app/core.clj does not read as Clojure")))
+      (is (= "" (:out (hook repo {:hook_event_name "Stop" :stop_hook_active true})))))))
+
+(deftest monorepo-root-with-a-project-file
+  (let [repo (project! "monodeps" {"deps.edn" "{:deps {app/app {:local/root \"app\"}}}\n"
+                                   "app/deps.edn" "{:paths [\"src\"]}\n"
+                                   "app/.clj-kondo/config.edn" "{:linters {:unused-binding {:level :error}}}\n"
+                                   "app/src/app/core.clj" old-warnings})
+        core (str (fs/path repo "app/src/app/core.clj"))]
+    (fs/create-dirs (fs/path repo ".git"))
+    (hook repo {:hook_event_name "SessionStart"})
+    (testing "a module's warnings from before the session are not new"
+      (spit core "\n(defn new-thing [y]\n  (* 2 y))\n" :append true)
+      (is (= "" (:out (hook repo {:hook_event_name "PostToolUse" :tool_name "Edit" :tool_input {:file_path "app/src/app/core.clj"}})))))
+    (testing "after a command, the module's own configuration applies"
+      (spit core "\n(defn third [z]\n  (let [w 2]\n    z))\n" :append true)
+      (is (str/includes? (:out (hook repo {:hook_event_name "PostToolUse" :tool_name "Bash" :tool_input {:command "sed"}}))
+                         "error: unused binding w")))))
+
+(deftest a-clojure-file-edited-outside-projects
+  (let [dir (project! "home" {"notes.txt" "x\n"})]
+    (fs/create-dirs (fs/path dir ".git"))
+    (spit (str (fs/path dir "script.clj")) "(defn add [a b]\n  (+ a b)\n")
+    (is (str/includes? (:out (hook dir {:hook_event_name "PostToolUse" :tool_name "Edit" :tool_input {:file_path "script.clj"}}))
+                       "added `)`")
+        "is checked")
+    (testing "and that does not make its directory one formwork works in"
+      (spit (str (fs/path dir "other.clj")) "(defn f [x]\n  (inc x)\n")
+      (is (= "" (:out (hook dir {:hook_event_name "PostToolUse" :tool_name "Bash" :tool_input {:command "ls"}}))))
+      (is (= "" (:out (hook dir {:hook_event_name "Stop"}))))
+      (is (= "(defn f [x]\n  (inc x)\n" (slurp (str (fs/path dir "other.clj")))) "not touched"))))
+
+(deftest what-is-not-a-monorepo-root
+  (testing "a git repository without Clojure projects"
+    (let [dir (project! "jsrepo" {"package.json" "{}\n" "src/a/b/c.js" "x\n"})]
+      (fs/create-dirs (fs/path dir ".git"))
+      (is (= [] (:modules (json/parse-string (:out (fw dir ["config" "--json"])) true))))))
+  (testing "more projects than a monorepo has: a folder of unrelated work"
+    (let [dir (project! "many" (into {} (for [i (range 21)] [(str "p" i "/bb.edn") "{}\n"])))]
+      (fs/create-dirs (fs/path dir ".git"))
+      (is (= [] (:modules (json/parse-string (:out (fw dir ["config" "--json"])) true))))))
+  (testing "projects that are repositories of their own (checkouts side by side)"
+    (let [dir (project! "checkouts" {"a/bb.edn" "{}\n" "b/deps.edn" "{}\n"})]
+      (fs/create-dirs (fs/path dir ".git"))
+      (fs/create-dirs (fs/path dir "a/.git"))
+      (fs/create-dirs (fs/path dir "b/.git"))
+      (is (= [] (:modules (json/parse-string (:out (fw dir ["config" "--json"])) true))))))
+  (testing "nothing is remembered for any of them"
+    (doseq [d ["jsrepo" "many" "checkouts"]]
+      (hook (fs/path (:root *dirs*) d) {:hook_event_name "SessionStart"}))
+    (is (empty? (fs/glob (fs/path (:root *dirs*) "cache" "formwork") "{jsrepo,many,checkouts}-*")))))
+
 ;; ------------------------------------------------------------------ configuration
 
 (deftest configuration-precedence

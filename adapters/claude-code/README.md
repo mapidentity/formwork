@@ -19,7 +19,7 @@ What each hook does:
 | event | action | result |
 |---|---|---|
 | `SessionStart` | remembers all Clojure files; once per project, tells the user what keeps formwork from working (no clj-kondo, a `.formwork.edn` waiting for `formwork trust`) | `systemMessage` (shown to the user), or nothing |
-| `PostToolUse`, `PostToolUseFailure` (file tools, `Bash`) | delimiter repair where safe, clj-kondo findings the change introduced; for shell commands the same for every file that changed on disk — also when the command failed | `hookSpecificOutput.additionalContext` |
+| `PostToolUse`, `PostToolUseFailure` (file tools, `Bash`, tools of MCP servers) | delimiter repair where safe, clj-kondo findings the change introduced; for shell commands the same for every file that changed on disk — also when the command failed | `hookSpecificOutput.additionalContext` |
 | `PostToolBatch` | when verification is on and Clojure files changed since the agent last saw a whole test run: runs the tests, reports what is new; formats first when `:format {:auto :batch}` | `hookSpecificOutput.additionalContext` |
 | `Stop` | the same check; when tests fail, or a changed file does not read (also with verification off), keeps the agent working | `{"decision": "block", "reason": …}` (not repeated while `stop_hook_active`) |
 

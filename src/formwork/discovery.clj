@@ -47,6 +47,44 @@
     (some #(when (some (fn [m] (marker? % m)) project-markers) (str %))
           (ancestors-of start))))
 
+(def max-modules
+  "More projects than this below a directory that is not one itself, and formwork does not take
+   it as a monorepo: more likely a folder of unrelated work."
+  20)
+
+(def ^:private module-depth
+  "How deep below a monorepo root its projects are looked for (`services/billing/api` is 3)."
+  4)
+
+(def ^:private not-searched
+  #{".git" ".hg" ".svn" "node_modules" "target" "out" "dist" "build" ".cpcache" ".clj-kondo" ".lsp"
+    ".shadow-cljs" ".formwork" ".calva" ".idea" ".vscode" "resources"})
+
+(defn modules-below
+  "The projects below `dir` when `dir` is a monorepo root without a project file of its own:
+   `dir` is inside a git repository and not inside a project, and there are 1 to `max-modules`
+   directories with a project file at most `module-depth` levels below it (nested repositories
+   are not looked into; nor are the directories of projects found, which are a project's own
+   business). Canonical paths, sorted; nil otherwise."
+  [dir]
+  (let [d (fs/canonicalize (or dir "."))]
+    (when (and (fs/directory? d) (nil? (module-root d)) (repo-root d))
+      (let [found (volatile! (sorted-set))]
+        (fs/walk-file-tree
+         d {:max-depth module-depth
+            :follow-links false
+            :visit-file (fn [_ _] :continue)
+            :visit-file-failed (fn [_ _] :continue)
+            :pre-visit-dir (fn [p _]
+                             (cond
+                               (= p d) :continue
+                               (> (count @found) max-modules) :terminate
+                               (or (contains? not-searched (str (fs/file-name p)))
+                                   (fs/exists? (fs/path p ".git"))) :skip-subtree
+                               (some #(marker? p %) project-markers) (do (vswap! found conj (str p)) :skip-subtree)
+                               :else :continue))})
+        (when (<= 1 (count @found) max-modules) (vec @found))))))
+
 (defn- upward
   "Directories from `root` up to the repository root (or `root` alone outside a repository)."
   [root]

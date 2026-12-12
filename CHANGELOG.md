@@ -6,6 +6,29 @@ configuration keys and behaviour, and says so here under **Breaking**.
 
 ## Unreleased
 
+### Added
+
+- **Monorepo roots.** A session started at the root of a repository whose Clojure projects are
+  below it (no project file at the root) is taken on: in Claude Code, Qwen Code and Pi, edits,
+  shell commands and stopping are checked there as in a project. One snapshot at the session's
+  root covers every module below it, also when the root has a project file of its own: a
+  module's findings from before the session are no longer reported as new. Each file is checked
+  with its own module's configuration and clj-kondo cache, also after a shell command (the
+  root's configuration was applied before). `formwork doctor` says `Status: active (monorepo
+  root)`, and `formwork config --json` lists the `modules`.
+- **Changes by other tools.** Claude Code and Qwen Code settings match tools of MCP servers
+  (`mcp__.*`); formwork checks what changed on disk after them, as after a shell command. Pi runs
+  the same check after every tool that is not known to only read (`read`, `grep`, `find`, `ls`),
+  tools of other extensions included.
+- **Pi: a counterpart of the Stop hook.** Before the agent stops for good (`agent_before_settle`),
+  a changed file that does not read, or tests that automatic verification finds failing, are
+  told to the agent, which continues once. Formatting at the finish now happens there too.
+- **Pi passes the text before an edit** (`formwork after-edit FILE --before -`), so a change is
+  judged against it also where formwork has no snapshot, and a repair is checked against lines
+  the change did not touch.
+- **Pi outside a project** checks the Clojure files the agent edits, as the hooks of other
+  harnesses do. Before, the extension did nothing at all outside a project.
+
 ### Fixed
 
 - **A repair no longer swallows lines the change left behind.** When an agent replaced the

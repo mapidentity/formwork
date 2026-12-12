@@ -34,6 +34,33 @@
   [dir]
   (or (discovery/repo-root (or dir ".")) (root dir)))
 
+(declare module-of index-file)
+
+(defn modules-below
+  "formwork.discovery/modules-below: the projects below a monorepo root without a project file."
+  [dir]
+  (discovery/modules-below dir))
+
+(defn monorepo-file
+  "The state file that marks `dir` as a monorepo root formwork has taken on: written by a
+   snapshot that found projects below it. A snapshot alone does not mark a directory: checking a
+   Clojure file edited outside any project takes one of the file's directory."
+  [dir]
+  (state/file (str (fs/canonicalize (or dir "."))) "monorepo.edn"))
+
+(defn session-root
+  "Where formwork keeps what it remembers for work started in `dir`: the project around it, or
+   `dir` itself when a session start took it on as a monorepo root. nil elsewhere."
+  [dir]
+  (or (discovery/module-root (or dir "."))
+      (when (fs/exists? (monorepo-file dir))
+        (str (fs/canonicalize (or dir "."))))))
+
+(defn snapshot?
+  "Has a snapshot been taken for `project-root`?"
+  [project-root]
+  (fs/exists? (index-file project-root)))
+
 (defn resolve-path
   "Absolute path of `path` given relative to the project root (absolute paths stay)."
   [project-root path]
@@ -125,6 +152,19 @@
                (state/read-edn (state/file project-root "analyzed.edn")))]
     (sort (for [[rel st] scan :when (and (lintable? rel) (not= st (get done rel)))] rel))))
 
+(defn- module-scans
+  "`scan` (relative to `project-root`) split by module: [[module-root module-scan] ..], each
+   module's files relative to its own root. Files outside every project (in a monorepo root
+   without a project file) belong to none."
+  [project-root scan]
+  (let [root (str (fs/canonicalize project-root))
+        of (module-of root)
+        root-is-project? (some? (discovery/module-root root))]
+    (for [[m rels] (group-by #(str (fs/canonicalize (of %))) (keys scan))
+          :when (or (not= m root) root-is-project?)]
+      [m (into {} (for [r rels]
+                    [(if (= m root) r (str/join "/" (map str (fs/relativize m (fs/path root r))))) (get scan r)]))])))
+
 (defn analyze!
   "Brings the clj-kondo analysis cache up to date for the files that changed since it was
    last brought up to date (all of them the first time). Returns how many were analysed."
@@ -135,6 +175,13 @@
       (lint/analyze! (kondo-project project-root) (map #(str (fs/path project-root %)) todo))
       (state/write-edn! (state/file project-root "analyzed.edn") (into {} (filter (comp lintable? key)) scan)))
     (count todo)))
+
+(defn analyze-modules!
+  "`analyze!` for every module under `project-root`, each into its own module's cache (the one
+   its files are checked with). Returns how many files were analysed."
+  [project-root & [scan]]
+  (reduce + 0 (for [[m s] (module-scans project-root (or scan (files/scan project-root)))]
+                (analyze! m s))))
 
 (def background-above
   "More files than this to analyse — the first session in a large project — and the analysis
@@ -180,16 +227,19 @@
     (state/with-lock project-root
       (state/write-edn! (index-file project-root) entries)
       (state/write-edn! (baseline-file project-root) (update-vals entries :sha))
+      (if-let [ms (when-not (discovery/module-root project-root) (modules-below project-root))]
+        (state/write-edn! (monorepo-file project-root) {:modules ms})
+        (try (fs/delete-if-exists (monorepo-file project-root)) (catch Exception _ nil)))
       (state/gc-blobs! project-root (set (map :sha (vals entries))))
       ;; a session starts here: nothing has changed yet, so there is nothing to verify
       (doseq [m (modules project-root)]
         (write-verify-state! m (merge (select-keys (read-verify-state m) [:names :keys :shown :disabled])
                                       {:tested (test-stamps m)}))))
     (when classpath (lint/analyze-classpath! (kondo-project project-root) classpath))
-    (if (and (> (count (analysis-todo project-root scan)) background-above)
-             (analyze-in-background! project-root))
-      nil
-      (analyze! project-root scan))
+    (let [ms (module-scans project-root scan)]
+      (when-not (and (> (reduce + 0 (for [[m s] ms] (count (analysis-todo m s)))) background-above)
+                     (analyze-in-background! project-root))
+        (doseq [[m s] ms] (analyze! m s))))
     (count entries)))
 
 (defn changes!
@@ -273,19 +323,25 @@
 
 (defn check-file!
   "Checks Clojure file `rel` after a change: repairs it in place when that is safe, refreshes
-   the analysis cache and returns the formwork.check/change result. The baseline for 'new'
-   diagnostics is `before` when given, else the snapshot text."
+   the analysis cache and returns the formwork.check/change result. `project-root` is where
+   the session's snapshot is kept (the project, or a monorepo root); `rel` is relative to it and
+   names the file in the notes. The file is checked as part of its own module: that module's
+   configuration, clj-kondo configuration and cache. The baseline for 'new' diagnostics is
+   `before` when given, else the snapshot text."
   [project-root rel & [{:keys [before repair? lint?] :or {repair? true lint? true}}]]
   (let [f (fs/path project-root rel)
         new-text (slurp (str f))
         old-text (or before (snapshot-text project-root rel))
-        project (kondo-project project-root)
-        cfg (:config (context project-root))
-        r (check/change (merge {:path rel :old-text old-text :new-text new-text :project project
+        root (str (fs/canonicalize project-root))
+        module (or (discovery/module-root (str f)) root)
+        mrel (if (= module root) rel (str/join "/" (map str (fs/relativize module (fs/canonicalize f)))))
+        project (kondo-project module)
+        cfg (:config (context module))
+        r (check/change (merge {:path mrel :display-path rel :old-text old-text :new-text new-text :project project
                                 :repair? repair?
                                 :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
                                 :report (config/value cfg :lint/report)}
-                               (nesting-opts project-root cfg)))
+                               (nesting-opts module cfg)))
         written (when (= :repaired (:status r)) (files/write-source! f new-text (:text r)))
         r (cond
             (or (nil? written) (= :written written)) r

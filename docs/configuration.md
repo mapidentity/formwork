@@ -165,6 +165,15 @@ JVM for a JVM project.
 - **Modules.** Each file belongs to the nearest directory above it with a project file (its
   module). Configuration, diagnostics and test commands are per module, and `formwork verify`
   runs the tests of each module with changes.
+- **One session for all of them.** What formwork remembers at session start (the snapshot that
+  tells new findings from old ones) is kept for the directory the agent starts in, and covers
+  the modules below it. A file is checked with its own module's configuration and clj-kondo
+  cache, and named from there in the notes (`app/src/app/core.clj`).
+- **A monorepo root without a project file** is taken on when it is inside a git repository and
+  has 1 to 20 projects at most four levels below it (nested repositories are not looked into):
+  `formwork doctor` there says `Status: active (monorepo root)` and lists them, and
+  `formwork config --json` gives them as `modules`. More projects than that, or none, and it is
+  treated as any other directory: only edited Clojure files are checked.
 - **Nested repositories.** A nested git repository (a submodule, a vendored checkout, a
   worktree inside the project) is another project, and its files are left to it.
 
@@ -188,6 +197,7 @@ JVM for a JVM project.
 formwork doctor | config | setup | version
 formwork trust [--remove]           let this project's .formwork.edn switch on automatic verification
 formwork after-edit FILE            check one changed file: repair, new diagnostics
+                                    (--before OLDFILE: its text before the edit; - for stdin)
 formwork snapshot                   remember all Clojure files (session start)
 formwork after-command              the same check for everything changed since
 formwork verify                     run the tests if files changed since they last ran; report what is new
@@ -221,9 +231,12 @@ formwork mcp                        MCP server (stdio, experimental)
 - **MCP** (experimental): `{"mcpServers": {"formwork": {"command": "formwork", "args": ["mcp"]}}}`.
   An MCP server cannot see edits made with the client's own tools, so it runs the pending checks
   before each of its own tool calls. Prefer hooks or an extension where the harness has them.
-- **Anything else**: call `formwork after-edit FILE` after an edit, `formwork after-command`
-  after a shell command and `formwork verify` at the end of a turn, and append what they print
-  to what the model reads.
+- **Anything else**: call `formwork after-edit FILE` after an edit (with `--before` when the
+  harness has the text from before it), `formwork after-command` after a shell command or any
+  other tool that may change files, and `formwork verify` at the end of a turn, and append what
+  they print to what the model reads.
+- **Tools of MCP servers** are matched by the example hook settings (`mcp__.*`). formwork treats
+  them as commands: it checks what changed on disk, whatever paths their arguments name.
 
 ## State and files
 

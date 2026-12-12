@@ -15,7 +15,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "^(edit|write_file|run_shell_command)$",
+        "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [
           {
             "type": "command",
@@ -40,7 +40,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "^(edit|write_file|run_shell_command)$",
+        "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [
           {
             "type": "command",

@@ -60,3 +60,7 @@ that exits non-zero, the second report after the agent's own failing run, the lo
 *Unverified:* the interactive UI, `SessionStart` on resume / compact / clear, sub-agents,
 sandboxed tool execution, other versions, a real model with the current files, suites slower than
 the `Stop` timeout. `formwork hook --verify each` on `PostToolUse` ran with the earlier build only.
+The matchers also take tools of MCP servers (`mcp__.*`: Qwen Code 0.29.9 names them
+`mcp__<server>__<tool>`), added after these sessions and checked with synthetic hook events only;
+so are monorepo roots (a session started at the root of a repository whose Clojure projects are
+below it).

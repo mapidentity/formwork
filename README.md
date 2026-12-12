@@ -109,9 +109,14 @@ Upgrading from an installation made before 0.2.0? See [docs/migration.md](docs/m
 | **Diagnostics** | on | the clj-kondo findings *this change introduced*, as the project's configuration reports them: what will not compile or run, and what is very likely a bug. No style findings, nothing that was there before |
 | **Bounded execution** | on | test runs and evaluations end at a deadline, values print with limits, and reports are condensed. A JVM test run that stalls is stopped, with what each thread waits for |
 
-Everything happens in the background of the agent's own tool calls. In directories that are not
-Clojure projects (no `deps.edn`, `bb.edn`, `project.clj` or `shadow-cljs.edn` above them),
-formwork does nothing: no output, no state, no tools.
+Everything happens in the background of the agent's own tool calls: after its edits, after its
+shell commands and other tools that may change files, and when it wants to stop while a file it
+changed does not read (it is told, and continues once).
+
+Where: in a Clojure project (`deps.edn`, `bb.edn`, `project.clj` or `shadow-cljs.edn` here or
+above), and at the root of a monorepo with Clojure projects below it, each checked with its own
+configuration. Anywhere else formwork only checks a Clojure file the agent edits, and does
+nothing else: no other output, no tools.
 
 When something keeps formwork from working in a project, it tells **you** (not the model) once
 at the start of a session. Examples: no clj-kondo, or a `.formwork.edn` waiting for your trust.
@@ -193,7 +198,7 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 | `formwork needs Babashka (bb)` | install Babashka; `FORMWORK_BB` points at a `bb` elsewhere |
 | doctor: `Executable: not installed` | no clj-kondo: `formwork setup`, put one on the `PATH`, or `FORMWORK_CLJ_KONDO=/path` |
 | doctor: formatter `Available: no` | `formwork setup` in the project |
-| doctor: `Status: inactive` | no project file above this directory: formwork does nothing here |
+| doctor: `Status: inactive` | no project file above this directory, and no projects below it in this repository: formwork checks only the Clojure files an agent edits here |
 | `formwork test`: needs the Clojure CLI and a JDK | a JVM project on a machine without Java: install them, or set a test command that works here |
 | the wrong test command | `{:test {:command [...]}}` in `.formwork.edn`; doctor shows where the current one comes from |
 | `.formwork.edn` asks for automatic verification, and nothing runs | it waits for your consent: `formwork trust` |

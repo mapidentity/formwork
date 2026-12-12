@@ -379,17 +379,49 @@ are still reported (`check_test.clj`). zprint loads in about 130 ms in Babashka,
 note would otherwise be shown. Without the zprint library a zprint project gets no nesting notes:
 formwork could not tell its layouts from mistakes.
 
+### Monorepo roots, other tools, and stopping in Pi **[tested]**
+
+The report's session started at a monorepo root: no project file there, Clojure projects below.
+The Pi adapter decided once, from that directory, that it was not in a Clojure project and did
+nothing. The Claude Code hook checked edits but no shell commands there, and reported a module's
+old clj-kondo findings as new, because only the module could hold a snapshot and none was taken.
+The same happened below a root that has a project file of its own: the snapshot covered the
+files, but `after-edit` looked for one in the module.
+
+- **One session root.** The snapshot is kept where the session starts: the project there, or a
+  monorepo root, taken on when it is inside a git repository and has 1 to 20 projects at most four
+  levels below it, nested repositories not looked into. The search stops past the limit. In a
+  3,000-file repository without Clojure projects the session-start hook still returns in 61 ms
+  and writes nothing. The session start marks such a root; a snapshot alone does not, because
+  checking a Clojure file edited outside any project takes one of the file's directory, and
+  that must not turn a home directory into a place where every shell command is followed by a
+  scan. `after-edit`, `after-command` and the form tools record what they check
+  there.
+- **The module decides how.** A file is checked with its own module's configuration, clj-kondo
+  configuration and cache; session start analyses each module into its own cache. Before, a shell
+  command's changes were checked with the root's configuration.
+- **Other tools.** Claude Code and Qwen Code both name MCP tools `mcp__<server>__<tool>`; the
+  example settings now match them, and formwork treats them as commands (what changed on disk),
+  because a path among their arguments may be one they only read. Pi runs `after-command`
+  after every tool except `read`, `grep`, `find`, `ls` and its own read-only tools; with nothing
+  changed that costs about 90 ms on a 500-file project.
+- **Stopping in Pi.** Pi 1.9.1's `agent_before_settle` comes after retries and queued messages and
+  can append a message and ask for one more run. The adapter sends it the Stop hook's event, with
+  `stop_hook_active` set while it is continuing because of it, so the agent continues once and the
+  next stop in a row is let through; `agent_settled` resets that. Formatting at the finish moved
+  there from `agent_end`, which is not the end when Pi retries.
+- **The text before an edit.** Pi reads the file at `tool_call` and passes it to `after-edit`
+  (`--before -`), so a change is judged against it where there is no snapshot, and the swallow
+  check above has its before-text.
+- **Outside a project** the Pi adapter now checks the Clojure files the agent edits, as the hooks
+  do; nothing else runs there.
+
+Tested: `monorepo-root-without-a-project-file`, `monorepo-root-with-a-project-file` and
+`what-is-not-a-monorepo-root` (integration), and the Pi scenarios `other-tools-and-stopping`,
+`monorepo-root` and `outside-a-project`. Not yet run inside Claude Code, Qwen Code or Pi with a
+model.
+
 ### Open from the same report
 
-- The Pi adapter decides once, from the working directory, whether it is in a Clojure project. At
-  a monorepo root it stays off. The command line repairs a module's file from there, but the
-  module has no snapshot, so its old clj-kondo findings are reported as new; the Claude Code hook
-  checks no shell commands there. Needed: activation per file, the text before an edit passed by
-  the adapter, snapshots of the modules below the working directory.
-- Changes by tools other than the harness's own edit and write tools (MCP edit tools) are seen
-  only at the next shell command. `after-command` with nothing changed takes about 90 ms on a
-  500-file project, cheap enough after every tool that is not known to be read-only.
-- Pi has no counterpart of the Claude Code Stop hook, which keeps the agent working while a
-  changed file does not read. Pi can continue a run from `agent_end`.
 - A REPL that is the project's running process (nREPL), not a second one formwork starts: opt-in
   per project, reloading the project's way, and first only to say "your change did not load".

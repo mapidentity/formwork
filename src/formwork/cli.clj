@@ -13,7 +13,6 @@
             [clojure.string :as str]
             [formwork.check :as check]
             [formwork.config :as config]
-            [formwork.discovery :as discovery]
             [formwork.files :as files]
             [formwork.format :as fmt]
             [formwork.forms :as forms]
@@ -36,6 +35,7 @@
 Checking changes
   formwork after-edit FILE [--before OLDFILE]   run after a tool edited FILE: fix unbalanced delimiters when
                                                 that is safe, report problems the edit introduced
+                                                (OLDFILE: its text before the edit; - for stdin)
   formwork snapshot [DIR] [--deps]              remember the state of all Clojure files (session start)
   formwork analyze                              bring clj-kondo's analysis cache up to date (session start
                                                 does this, in the background for a large project)
@@ -142,17 +142,30 @@ Common options: --project DIR (default: nearest project root above the current d
 
 ;; ------------------------------------------------------------------ checks
 
+(defn- state-root
+  "Where what formwork saw of `file` is kept: the session's root (the project, or the monorepo
+   root, the agent works in) when it holds a snapshot and the file is inside it; otherwise the
+   file's own project, as before sessions spanned modules."
+  [opts file]
+  (let [session (project/session-root (or (:project opts) "."))]
+    (if (and session (project/snapshot? session) (files/inside? session file))
+      session
+      (project-root opts file))))
+
 (defn after-edit [[file] opts]
   (cond
-    (nil? file) {:text "usage: formwork after-edit FILE [--before OLDFILE]" :exit 2}
+    (nil? file) {:text "usage: formwork after-edit FILE [--before OLDFILE|-]" :exit 2}
     (not (fs/exists? file)) {:text (str "File not found: " file) :status :error}
     (not (check/clojure-file? file)) {:status :skipped}
     :else
-    (let [root (project-root opts file)
-          r (project/check-file! root (rel root file) {:before (some-> (:before opts) slurp)})]
+    (let [root (state-root opts file)
+          before (when-let [b (:before opts)] (if (= "-" b) (slurp *in*) (slurp b)))
+          r (project/check-file! root (rel root file) {:before before})]
       {:status (:status r) :text (:note r) :findings (:findings r)})))
 
 (defn after-command [[dir] opts]
+  ;; `root` is where the session's snapshot is (the project, or a monorepo root); each changed
+  ;; file is checked as part of its own module (formwork.project/check-file!)
   (let [root (project-root (cond-> opts dir (assoc :project dir)))
         changed (project/changes! root)
         results (for [{:keys [path old]} (take 12 changed)
@@ -247,7 +260,7 @@ Common options: --project DIR (default: nearest project root above the current d
     (not (fs/exists? file)) {:text (str "File not found: " file) :status :error}
     (outside-boundary opts file) {:text (outside-boundary opts file) :status :error}
     :else
-    (let [root (project-root opts file)
+    (let [root (state-root opts file)
           path (rel root file)
           before (slurp file)
           r (f before path)]
@@ -499,14 +512,30 @@ Common options: --project DIR (default: nearest project root above the current d
 (defn doctor
   "What formwork found for this project and on this machine, and what it will do."
   [_ opts]
-  (if-not (seq (:markers (project/inventory (project-root opts))))
-    {:status :ok
-     :text (str "Project: none\nRoot: " (project-root opts) "\n\n"
-                "Not a Clojure project: no deps.edn, bb.edn, project.clj (with defproject) or shadow-cljs.edn\n"
-                "here or in a directory above it. Formwork's hooks and tools do nothing here.\n"
-                (str/join "\n" (installation-lines)) "\n\n"
-                "Status: inactive")}
-    (doctor-project opts)))
+  (let [root (project-root opts)
+        modules (when-not (seq (:markers (project/inventory root))) (project/modules-below root))]
+    (cond
+      (seq (:markers (project/inventory root)))
+      (doctor-project opts)
+
+      (seq modules)
+      {:status :ok
+       :text (str "Project: monorepo root (no project file of its own)\nRoot: " root "\n"
+                  "Projects below it: " (str/join ", " (map #(rel root %) modules)) "\n\n"
+                  "Changes in all of them are checked from here, each with its own configuration, and\n"
+                  "verification runs the tests of the projects that changed. `formwork doctor` in one of them\n"
+                  "says what formwork found there (runtime, tests, formatter).\n"
+                  (str/join "\n" (installation-lines)) "\n\n"
+                  "Status: active (monorepo root)")}
+
+      :else
+      {:status :ok
+       :text (str "Project: none\nRoot: " root "\n\n"
+                  "Not a Clojure project: no deps.edn, bb.edn, project.clj (with defproject) or shadow-cljs.edn\n"
+                  "here or in a directory above it, and no projects below it in this repository. Formwork's\n"
+                  "hooks and tools do nothing here (a Clojure file an agent edits is still checked).\n"
+                  (str/join "\n" (installation-lines)) "\n\n"
+                  "Status: inactive")})))
 
 (defn- doctor-project [opts]
   (let [root (project-root opts)
@@ -601,6 +630,10 @@ Common options: --project DIR (default: nearest project root above the current d
     {:status :ok
      :root root
      :clojure-project (boolean (seq (get-in ctx [:inventory :markers])))
+     ;; a monorepo root without a project file: the projects below it, relative to it
+     :modules (if (seq (get-in ctx [:inventory :markers]))
+                []
+                (mapv #(rel root %) (project/modules-below root)))
      :runtime (name (get-in ctx [:runtime :id]))
      :settings (effective ctx)
      :text (str/join "\n" (for [[k {:keys [value source file]}] (effective ctx)]
@@ -711,7 +744,7 @@ Common options: --project DIR (default: nearest project root above the current d
         pid (.pid (java.lang.ProcessHandle/current))]
     (state/write-edn! marker {:pid pid :started (project/started-at pid)})
     (try
-      (let [n (project/analyze! root)]
+      (let [n (project/analyze-modules! root)]
         {:status :ok :text (str "formwork: analysed " n " file" (when (not= 1 n) "s") " in " root)})
       (finally (fs/delete-if-exists marker)))))
 
@@ -829,7 +862,10 @@ Common options: --project DIR (default: nearest project root above the current d
   (let [event-name (:hook_event_name event)
         cwd (or (:cwd event) ".")
         input (:tool_input event)
-        file (some #(when (string? %) %) [(:file_path input) (:path input) (:filePath input)])
+        ;; a tool of an MCP server is a command: what it changed is found like a shell
+        ;; command's (a path among its arguments may be what it only read)
+        file (when-not (str/starts-with? (str (:tool_name event)) "mcp__")
+               (some #(when (string? %) %) [(:file_path input) (:path input) (:filePath input)]))
         command (when (string? (:command input)) (:command input))
         opts (cond-> opts (not (:project opts)) (assoc :project (str (project/root cwd))))
         root (project-root opts)
@@ -844,8 +880,11 @@ Common options: --project DIR (default: nearest project root above the current d
                                           :additionalContext (str/join "\n\n" texts)}}))]
     (cond
       ;; installed globally: stay out of projects that are not Clojure projects (a Clojure
-      ;; file edited outside any project is still checked)
-      (not (or (discovery/module-root cwd) (and file (check/clojure-file? file))))
+      ;; file edited outside any project is still checked). A monorepo root without a project
+      ;; file of its own is taken on at session start when it has projects below it.
+      (not (or (project/session-root cwd)
+               (and file (check/clojure-file? file))
+               (and (= "SessionStart" event-name) (seq (project/modules-below cwd)))))
       nil
       ;; an edit tool changed one file, and it is not Clojure
       (and file (not (check/clojure-file? file)) (not command))
@@ -867,18 +906,21 @@ Common options: --project DIR (default: nearest project root above the current d
             (when (= "each" @mode) (:text (verify! true)))))
         "PostToolBatch" (context (auto-format! root opts :batch nil)
                           (:text (verify! true)))
-        "Stop" (when-not (:stop_hook_active event)
+        ;; formatting belongs to every finish; keeping the agent working, only to the first
+        ;; stop in a row (the harness says when it is already continuing because of a stop hook)
+        "Stop" (do
                  (auto-format! root opts :finish nil)
-                 (let [r (or (verify! false)
-                           ;; without automatic verification, still: does every changed file read?
-                             (when-let [u (seq (unreadable-changes root))] {:status :skipped :unreadable u}))]
-                   (cond
-                     (= :failed (:status r)) {:decision "block" :reason (:text r)}
-                     (seq (:unreadable r))
-                     {:decision "block"
-                      :reason (str (str/join "\n" (for [[rel message] (:unreadable r)]
-                                                    (str rel " does not read as Clojure — " message)))
-                                   "\nThe tests were not run.")})))
+                 (when-not (:stop_hook_active event)
+                   (let [r (or (verify! false)
+                               ;; without automatic verification, still: does every changed file read?
+                               (when-let [u (seq (unreadable-changes root))] {:status :skipped :unreadable u}))]
+                     (cond
+                       (= :failed (:status r)) {:decision "block" :reason (:text r)}
+                       (seq (:unreadable r))
+                       {:decision "block"
+                        :reason (str (str/join "\n" (for [[rel message] (:unreadable r)]
+                                                      (str rel " does not read as Clojure — " message)))
+                                     "\nThe tests were not run.")}))))
         nil))))
 
 (def commands

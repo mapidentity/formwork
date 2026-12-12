@@ -79,12 +79,13 @@
                       (nil when it cannot tell): a nesting note is dropped when the formatter
                       lays the form out with the same disagreement
             :nesting? report nesting notes at all (default true)
+            :display-path  how the notes name the file (default: `path`, which clj-kondo gets)
 
    Returns {:text      the text to write (repaired if needed)
             :status    :ok | :repaired | :unreadable | :skipped
             :note      text for the agent, or nil when there is nothing to say
             :findings  new diagnostics}"
-  [{:keys [path old-text new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
+  [{:keys [path display-path old-text new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
   (if-not (clojure-file? path)
     {:text new-text :status :skipped}
     (let [{:keys [status text summary message changes why refusal]} (syntax new-text opts)
@@ -110,7 +111,7 @@
                  (when (seq findings)
                    (str "clj-kondo found " (count findings) " new "
                         (if (pos? broken) "problem" "warning") (when (> (count findings) 1) "s")
-                        " in " path ":\n" (lint/format-findings findings)))]]
+                        " in " (or display-path path) ":\n" (lint/format-findings findings)))]]
       (cond-> {:text final
                :status status
                :findings (vec findings)

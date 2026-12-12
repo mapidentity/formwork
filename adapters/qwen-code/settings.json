@@ -6,12 +6,12 @@
                      "command": "formwork hook", "timeout": 60 } ] }
     ],
     "PostToolUse": [
-      { "matcher": "^(edit|write_file|run_shell_command)$",
+      { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [ { "type": "command", "name": "formwork-post-tool",
                      "command": "formwork hook", "timeout": 60 } ] }
     ],
     "PostToolUseFailure": [
-      { "matcher": "^(edit|write_file|run_shell_command)$",
+      { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [ { "type": "command", "name": "formwork-post-tool-failure",
                      "command": "formwork hook", "timeout": 60 } ] }
     ],

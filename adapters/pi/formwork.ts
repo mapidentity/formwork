@@ -4,7 +4,12 @@
 //   * after `edit` / `write` on a Clojure file: `formwork after-edit` — fixes unbalanced
 //     delimiters when that is safe, and appends the problems the change introduced to the
 //     tool result (one check per file per assistant turn, after its last edit);
-//   * after `bash`: `formwork after-command` — the same check for files a command changed;
+//   * after any other tool that can change files (`bash`, tools of other extensions; not
+//     `read`, `grep`, `find`, `ls`): `formwork after-command` — the same check for the files
+//     it changed;
+//   * before the agent stops: what Claude Code's Stop hook does — when a changed file does not
+//     read, or automatic verification finds tests failing, the agent is told and continues
+//     (once; not again in a row);
 //   * when switched on (off by default, as in the research): after the last tool call of an
 //     assistant turn `formwork verify` — the project's tests, and what is new (newly failing,
 //     now passing, does not load, hangs) appended to that tool result; formatting of the
@@ -16,8 +21,10 @@
 // as every other adapter: environment (FORMWORK_VERIFY, FORMWORK_TOOLS, FORMWORK_FORMAT_AUTO,
 // …) > .formwork.edn > the project's tooling > ~/.config/formwork/config.edn > defaults.
 // They are read again at every prompt; a change to the tools (FORMWORK_TOOLS, :tools) takes
-// effect when Pi starts again. Outside a Clojure project (no deps.edn, bb.edn, project.clj or
-// shadow-cljs.edn) the extension does nothing at all.
+// effect when Pi starts again. All of this in a Clojure project (deps.edn, bb.edn, project.clj
+// or shadow-cljs.edn here or above), and at the root of a monorepo with Clojure projects below
+// it. Anywhere else only a Clojure file the agent edits is checked, as the hooks of other
+// harnesses do; nothing else runs.
 //
 // formwork runs on Babashka: `bb` on PATH, or FORMWORK_BB. Without it the extension says so
 // once (in a Clojure project) and then stays out of the way.
@@ -30,7 +37,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -56,7 +63,7 @@ function inClojureProject(dir: string): boolean {
 	}
 }
 
-type Settings = { clojureProject: boolean; tools: Set<string>; verify: string; formatAuto: string };
+type Settings = { clojureProject: boolean; modules: string[]; tools: Set<string>; verify: string; formatAuto: string };
 
 // The effective settings for the project in `cwd`; or why formwork cannot run.
 function loadSettings(cwd: string): Settings | { problem: string } {
@@ -67,6 +74,7 @@ function loadSettings(cwd: string): Settings | { problem: string } {
 		const v = (k: string) => c.settings?.[k]?.value;
 		return {
 			clojureProject: Boolean(c["clojure-project"]),
+			modules: Array.isArray(c.modules) ? c.modules : [],
 			tools: new Set<string>(v("tools") ?? []),
 			verify: String(v("verify/auto") ?? "off"),
 			formatAuto: String(v("format/auto") ?? "off"),
@@ -80,6 +88,9 @@ function loadSettings(cwd: string): Settings | { problem: string } {
 }
 
 const CLOJURE_FILE = /\.(clj|cljs|cljc|cljd|bb|edn)$/;
+// Tools that do not change files: no check after them. Every other tool might (`bash`, and the
+// tools of other extensions or MCP bridges, which formwork cannot see into).
+const READ_ONLY = new Set(["read", "grep", "find", "ls", "clj_outline", "clj_test"]);
 const TEST_SUMMARY = /Ran \d+ tests containing \d+ assertions/;
 
 type Run = { code: number; out: string };
@@ -125,12 +136,15 @@ export default function (pi: ExtensionAPI) {
 		}
 		return;
 	}
-	if (!loaded.clojureProject) return; // not a Clojure project: stay out of the way
-	const TOOLS = loaded.tools;
-	let VERIFY = loaded.verify !== "off";
-	let FORMAT = loaded.formatAuto; // off | edit | batch | finish
+	// a Clojure project, or a monorepo root with Clojure projects below it; elsewhere only edited
+	// Clojure files are checked
+	const PROJECT = loaded.clojureProject || loaded.modules.length > 0;
+	const TOOLS = PROJECT ? loaded.tools : new Set<string>();
+	let VERIFY = PROJECT && loaded.verify !== "off";
+	let FORMAT = PROJECT ? loaded.formatAuto : "off"; // off | edit | batch | finish
 	// settings changed during the session (.formwork.edn, `formwork trust`) apply from the next prompt
 	pi.on("agent_start", async (_event, ctx) => {
+		if (!PROJECT) return;
 		const now = loadSettings(ctx.cwd);
 		if ("problem" in now) return;
 		VERIFY = now.verify !== "off";
@@ -149,6 +163,17 @@ export default function (pi: ExtensionAPI) {
 	// the intermediate states of a multi-step change are often unbalanced on purpose.
 	const pending = new Map<string, number>();
 	const dirty = new Set<string>();
+	// The text of a file before the first of those edits: the change is judged against it (what
+	// is new, and whether a repair would take in lines the change did not touch), also where
+	// formwork has no snapshot of the file (outside the session's project).
+	const before = new Map<string, string | undefined>();
+	const readText = (path: string): string | undefined => {
+		try {
+			return readFileSync(path, "utf8");
+		} catch {
+			return undefined;
+		}
+	};
 	// The tool calls of the current assistant turn: verification runs once, after the last of them.
 	let batchTotal = 0;
 	const settled = new Set<string>();
@@ -163,6 +188,8 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		pending.clear();
 		dirty.clear();
+		before.clear();
+		if (!PROJECT) return;
 		// the same as Claude Code's SessionStart hook: remember the files; and what the user
 		// should know (once): a missing clj-kondo, a .formwork.edn waiting for `formwork trust`
 		const r = await formwork(["hook"], ctx.cwd, { input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd }), timeoutMs: 180_000 });
@@ -182,6 +209,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("turn_start", async () => {
 		pending.clear();
 		dirty.clear();
+		before.clear();
 		settled.clear();
 		checks.clear();
 		batchTotal = 0;
@@ -201,7 +229,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("tool_call", async (event, ctx) => {
 		const path = clojurePath(event, ctx.cwd);
-		if (path) pending.set(path, (pending.get(path) ?? 0) + 1);
+		if (!path) return;
+		pending.set(path, (pending.get(path) ?? 0) + 1);
+		if (!before.has(path)) before.set(path, readText(path));
 	});
 
 	// The check that belongs to one tool result: its note, or "" when there is nothing to say.
@@ -211,24 +241,28 @@ export default function (pi: ExtensionAPI) {
 			const left = Math.max(0, (pending.get(path) ?? 1) - 1);
 			pending.set(path, left);
 			if (!event.isError) dirty.add(path);
-			if (left > 0 || !dirty.has(path)) return "";
+			if (left > 0) return "";
+			const old = before.get(path);
+			before.delete(path);
+			if (!dirty.has(path)) return "";
 			dirty.delete(path);
-			const note = (await formwork(["after-edit", path], cwd, { signal })).out;
+			const args = old === undefined ? ["after-edit", path] : ["after-edit", path, "--before", "-"];
+			const note = (await formwork(args, cwd, { input: old, signal })).out;
 			if (FORMAT !== "edit") return note;
 			return [note, formatted(await formwork(["format", path], cwd, { signal }))].filter((n) => n).join("\n\n");
 		}
+		if (!PROJECT || READ_ONLY.has(event.toolName) || event.toolName === "edit" || event.toolName === "write") return "";
+		if ([...pending.values()].some((n) => n > 0)) return ""; // an edit in this turn is still running
+		const note = (await formwork(["after-command"], cwd, { signal })).out;
 		if (event.toolName === "bash") {
-			if ([...pending.values()].some((n) => n > 0)) return ""; // an edit in this turn is still running
-			const note = (await formwork(["after-command"], cwd, { signal })).out;
 			// the agent ran the tests itself: remember what it saw instead of running them again
 			const output = event.content.map((c) => (c as { text?: string }).text ?? "").join("\n");
 			const command = String((event.input as { command?: unknown } | undefined)?.command ?? "");
 			if (VERIFY && TEST_SUMMARY.test(output)) {
 				await formwork(["verify", "--seen", "--command", command], cwd, { input: output, signal });
 			}
-			return note;
 		}
-		return "";
+		return note;
 	};
 
 	pi.on("tool_result", async (event, ctx) => {
@@ -247,9 +281,38 @@ export default function (pi: ExtensionAPI) {
 		if (extra.length > 0) return { content: [...event.content, ...text(extra.join("\n\n"))] };
 	});
 
-	// formatting when the agent has finished: nothing can collide with a later edit
-	pi.on("agent_end", async (_event, ctx) => {
-		if (FORMAT === "finish") await formwork(["format"], ctx.cwd, { signal: ctx.signal });
+	if (!PROJECT) return;
+
+	// Before the agent stops for good (retries and queued messages are done): Claude Code's
+	// Stop hook. It formats what changed when formatting is asked for at the finish; and when
+	// a changed file does not read, or automatic verification finds tests failing, the agent is
+	// told and continues. Once: the next stop in a row is let through, as `stop_hook_active`
+	// does in Claude Code.
+	let continued = false;
+	pi.on("agent_before_settle", async (event, ctx) => {
+		const r = await formwork(["hook"], ctx.cwd, {
+			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued }),
+			timeoutMs: 180_000,
+			signal: ctx.signal,
+		});
+		tell(ctx);
+		let reason: string | undefined;
+		try {
+			const out = r.out ? JSON.parse(r.out) : undefined;
+			reason = out?.decision === "block" && typeof out.reason === "string" ? out.reason : undefined;
+		} catch {
+			reason = undefined;
+		}
+		if (!reason || continued) return;
+		continued = true;
+		const entries = (event as { entries?: unknown[] }).entries ?? [];
+		return {
+			entries: [...entries, { type: "custom_message", customType: "formwork", content: `formwork: ${reason}`, display: true }],
+			continue: true,
+		};
+	});
+	pi.on("agent_settled", async () => {
+		continued = false;
 	});
 
 	// /formwork [doctor|setup|trust|config|version]: for the user, without asking the model

@@ -4,11 +4,11 @@
       { "hooks": [ { "type": "command", "command": "formwork hook" } ] }
     ],
     "PostToolUse": [
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
         "hooks": [ { "type": "command", "command": "formwork hook" } ] }
     ],
     "PostToolUseFailure": [
-      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
         "hooks": [ { "type": "command", "command": "formwork hook" } ] }
     ],
     "PostToolBatch": [
