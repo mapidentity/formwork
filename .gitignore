@@ -1,0 +1,9 @@
+.cpcache/
+.clj-kondo/.cache/
+.lsp/
+.nrepl-port
+target/
+node_modules/
+.DS_Store
+# credentials: never commit
+*.key

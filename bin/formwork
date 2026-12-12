@@ -1,0 +1,41 @@
+#!/bin/sh
+# formwork launcher: runs the CLI from its sources with Babashka. No build step; Babashka is the
+# only requirement. Plain POSIX sh (Linux, macOS, Git Bash on Windows). Works through symlinks
+# (a link on the PATH, a Pi or Claude Code package): the sources are found next to the real
+# location of this file.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname "$self")/$link ;;
+  esac
+done
+here=$(cd "$(dirname "$self")/.." && pwd -P)
+bb=${FORMWORK_BB:-bb}
+
+if ! command -v "$bb" >/dev/null 2>&1; then
+  if [ "${1-}" = hook ]; then
+    # A hook runs on every tool call: failing each time would interrupt the agent over and over.
+    # Say it once, at session start, to the person (not the model), and only in a Clojure project.
+    event=$(cat)
+    case $event in
+      *'"SessionStart"'*)
+        d=$PWD
+        while :; do
+          for m in deps.edn bb.edn project.clj shadow-cljs.edn; do
+            if [ -f "$d/$m" ]; then
+              printf '%s\n' '{"systemMessage": "formwork is installed but Babashka (bb) was not found, so it does nothing. Install Babashka: https://github.com/babashka/babashka#installation (or set FORMWORK_BB)."}'
+              exit 0
+            fi
+          done
+          [ "$d" = / ] || [ -z "$d" ] && break
+          d=$(dirname "$d")
+        done ;;
+    esac
+    exit 0
+  fi
+  echo "formwork needs Babashka (bb): https://github.com/babashka/babashka#installation (or set FORMWORK_BB)" >&2
+  exit 127
+fi
+exec "$bb" --config "$here/bb.edn" --deps-root "$here" -m formwork.main "$@"

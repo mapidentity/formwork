@@ -1,0 +1,75 @@
+# Unit and end-to-end tests on Linux and macOS, and the Pi extension tests on Linux.
+# No model is involved. Test failures are also reported as annotations.
+name: test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Babashka and clj-kondo (the versions formwork is tested with)
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSLf https://raw.githubusercontent.com/babashka/babashka/master/install -o "$RUNNER_TEMP/install-bb"
+          bash "$RUNNER_TEMP/install-bb" --dir "$HOME/.local/bin" --version 1.13.231
+          curl -sSLf https://raw.githubusercontent.com/clj-kondo/clj-kondo/master/script/install-clj-kondo -o "$RUNNER_TEMP/install-kondo"
+          bash "$RUNNER_TEMP/install-kondo" --dir "$HOME/.local/bin" --version 2026.12.07
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: bb --version && clj-kondo --version && uname -a
+      - name: Unit tests
+        shell: bash
+        run: bb test 2>&1 | tee unit.log; exit "${PIPESTATUS[0]}"
+      - name: End-to-end tests
+        shell: bash
+        run: bb test:integration 2>&1 | tee e2e.log; exit "${PIPESTATUS[0]}"
+      - name: Static analysis
+        run: clj-kondo --lint src test --fail-level error
+      - name: Report test failures as annotations
+        if: failure()
+        shell: bash
+        run: |
+          for f in unit.log e2e.log; do
+            [ -f "$f" ] || continue
+            msg=$(grep -E -A8 "^(FAIL|ERROR) in|^Ran [0-9]+ tests|Exception|----- Error" "$f" | head -120 \
+                  | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            [ -n "$msg" ] && echo "::error title=${{ matrix.os }} $f::$msg"
+          done
+          exit 0
+  pi-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Babashka, clj-kondo and Pi 1.9.1
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -sSLf https://raw.githubusercontent.com/babashka/babashka/master/install -o "$RUNNER_TEMP/install-bb"
+          bash "$RUNNER_TEMP/install-bb" --dir "$HOME/.local/bin" --version 1.13.231
+          curl -sSLf https://raw.githubusercontent.com/clj-kondo/clj-kondo/master/script/install-clj-kondo -o "$RUNNER_TEMP/install-kondo"
+          bash "$RUNNER_TEMP/install-kondo" --dir "$HOME/.local/bin" --version 2026.12.07
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          npm install -g @earendil-works/pi-coding-agent@1.9.1
+      - name: Pi extension scenarios
+        shell: bash
+        run: |
+          export PI_PACKAGE="$(npm root -g)/@earendil-works/pi-coding-agent"
+          bb test:pi 2>&1 | tee pi.log; status="${PIPESTATUS[0]}"
+          grep -q "all scenarios pass" pi.log || status=1
+          if [ "$status" != 0 ]; then
+            msg=$(tail -60 pi.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=pi extension::$msg"
+          fi
+          exit "$status"

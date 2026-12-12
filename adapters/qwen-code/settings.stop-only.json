@@ -1,0 +1,55 @@
+{
+  "$version": 4,
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "formwork-session-start",
+            "command": "formwork hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "^(edit|write_file|run_shell_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "formwork-post-tool",
+            "command": "formwork hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "formwork-stop",
+            "command": "formwork hook",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "^(edit|write_file|run_shell_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "name": "formwork-post-tool-failure",
+            "command": "formwork hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

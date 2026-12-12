@@ -1,0 +1,489 @@
+(ns formwork.project
+  "One project (module) as formwork works on it: its root, what it has and how formwork is
+   configured for it (`context`), the snapshot of its Clojure files that tells what a command
+   changed, the analysis cache, what the agent knows about its tests, and its REPL daemon.
+
+   Nothing is written into the project except the repairs and formatting formwork reports;
+   what formwork remembers lives in its state directory (formwork.state)."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [formwork.check :as check]
+            [formwork.config :as config]
+            [formwork.discovery :as discovery]
+            [formwork.files :as files]
+            [formwork.lint :as lint]
+            [formwork.repl :as repl]
+            [formwork.runtime :as runtime]
+            [formwork.state :as state]))
+
+(defn root
+  "The project (module) root for `path`: the nearest ancestor holding a project file, else
+   the directory itself. In a monorepo this is the module, not the repository."
+  [path]
+  (or (discovery/module-root (or path "."))
+      (let [p (fs/canonicalize (or path "."))]
+        (str (if (fs/directory? p) p (fs/parent p))))))
+
+(defn boundary
+  "Where formwork's own tools may act for work started in `dir`: the repository that holds it,
+   else its project root."
+  [dir]
+  (or (discovery/repo-root (or dir ".")) (root dir)))
+
+(defn resolve-path
+  "Absolute path of `path` given relative to the project root (absolute paths stay)."
+  [project-root path]
+  (let [p (str path)]
+    (str (fs/normalize (if (fs/absolute? p) (fs/path p) (fs/path project-root p))))))
+
+(defn state-path
+  "Where formwork keeps what it remembers about a project (not created here)."
+  [project-root]
+  (state/project-dir project-root))
+
+(defn state-dir
+  "The project's state directory, created when needed; nil when it cannot be."
+  [project-root]
+  (state/ensure-dir! project-root))
+
+(defn inventory
+  "What the project has (formwork.discovery), cached in the state dir and read again when one
+   of the files it came from changes. Nothing is written for a directory that is not a
+   Clojure project."
+  [project-root]
+  (let [f (state/file project-root "discovery.edn")
+        fp (discovery/fingerprint project-root)
+        cached (state/read-edn f)]
+    (if (and cached (= fp (:fingerprint cached)))
+      (:inventory cached)
+      (let [inv (discovery/inventory project-root)]
+        (when (and (seq (:markers inv)) (state/ensure-dir! project-root))
+          (state/write-edn! f {:fingerprint fp :inventory inv}))
+        inv))))
+
+(defn context
+  "Everything a command needs to know about the project at `project-root`: its inventory, the
+   effective configuration (formwork.config) and its runtime backend. `opts` are the
+   invocation's options."
+  [project-root & [opts]]
+  (let [inv (inventory project-root)
+        cfg (config/resolve-config inv opts)
+        choice (config/value cfg :runtime)]
+    {:root project-root
+     :inventory inv
+     :config cfg
+     :runtime (runtime/select project-root (when-not (= :auto choice) (name choice)))}))
+
+(defn kondo-project
+  "Where clj-kondo finds the project's configuration and keeps its analysis cache: the
+   project's own .clj-kondo directory (the nearest one up to the repository root) and its
+   cache when the project already has one; otherwise a cache in formwork's state dir, so that
+   nothing is written into the project."
+  [project-root]
+  (let [{:keys [config-dir cache-dir]} (:kondo (inventory project-root))]
+    (cond-> {:root project-root
+             :cache-dir (or cache-dir (str (fs/path (state-path project-root) "kondo")))}
+      config-dir (assoc :config-dir config-dir))))
+
+;; ------------------------------------------------------------------ snapshot
+;;
+;; files.edn     {rel {:stamp [modified-millis size] :sha text-sha}}  the files as formwork last
+;;               saw them; a changed stamp means: read the file and compare its text
+;; baseline.edn  {rel sha}  the files when the session started ("changed in this session")
+;; analyzed.edn  {rel stamp}  the files whose analysis is in the clj-kondo cache
+;; blobs/<sha>   the texts
+
+(defn clojure-files
+  "Relative paths of the project's Clojure files (formwork.files/scan)."
+  [project-root]
+  (sort (keys (files/scan project-root))))
+
+(defn- index-file [project-root] (state/file project-root "files.edn"))
+(defn- baseline-file [project-root] (state/file project-root "baseline.edn"))
+
+(defn- read-index [project-root] (state/read-edn (index-file project-root)))
+
+(defn- text-of [project-root rel]
+  (try (slurp (str (fs/path project-root rel))) (catch Exception _ nil)))
+
+(defn snapshot-text
+  "The text of `rel` when formwork last saw it, or nil."
+  [project-root rel]
+  (state/blob project-root (:sha (get (read-index project-root) rel))))
+
+(defn- lintable? [rel] (contains? #{"clj" "cljs" "cljc" "bb"} (fs/extension rel)))
+
+(defn- analysis-todo
+  "The lintable files of `scan` whose analysis is not in the clj-kondo cache (all of them the
+   first time)."
+  [project-root scan]
+  (let [done (when (fs/directory? (:cache-dir (kondo-project project-root)))
+               (state/read-edn (state/file project-root "analyzed.edn")))]
+    (sort (for [[rel st] scan :when (and (lintable? rel) (not= st (get done rel)))] rel))))
+
+(defn analyze!
+  "Brings the clj-kondo analysis cache up to date for the files that changed since it was
+   last brought up to date (all of them the first time). Returns how many were analysed."
+  [project-root & [scan]]
+  (let [scan (or scan (files/scan project-root))
+        todo (analysis-todo project-root scan)]
+    (when (seq todo)
+      (lint/analyze! (kondo-project project-root) (map #(str (fs/path project-root %)) todo))
+      (state/write-edn! (state/file project-root "analyzed.edn") (into {} (filter (comp lintable? key)) scan)))
+    (count todo)))
+
+(def background-above
+  "More files than this to analyse — the first session in a large project — and the analysis
+   runs in a background process, so that the session starts at once. Until it has finished,
+   findings that need other namespaces (an unresolved var there, a wrong arity) can be missed."
+  300)
+
+(declare process-alive?)
+
+(defn analysis-running? [project-root]
+  (process-alive? (state/read-edn (state/file project-root "analyzing.edn"))))
+
+(defn- self-command
+  "The command that runs this formwork with `args` (nil when that is not known)."
+  [args]
+  (when-let [cfg (System/getProperty "babashka.config")]
+    (when-let [bb (runtime/bb-executable)]
+      (into [bb "--config" cfg "--deps-root" (str (fs/parent cfg)) "-m" "formwork.cli"] args))))
+
+(defn analyze-in-background!
+  "Starts `formwork analyze` for the project as a process of its own (one at a time) and
+   returns at once. Returns true when it is running."
+  [project-root]
+  (or (analysis-running? project-root)
+      (when-let [cmd (self-command ["analyze" "--project" (str project-root)])]
+        (try (apply p/process {:dir (str project-root) :in :discard :out :discard :err :discard}
+                    (concat (when (fs/which "setsid") ["setsid"]) cmd))
+             true
+             (catch Exception _ false)))))
+
+(declare test-stamps read-verify-state write-verify-state! modules)
+
+(defn snapshot!
+  "Records every Clojure file as the session finds it (the baseline for 'changed' and 'new')
+   and brings the analysis cache up to date (with `classpath`, also for the dependencies,
+   which takes longer). Returns the number of files."
+  [project-root & [{:keys [classpath]}]]
+  (let [scan (files/scan project-root)
+        entries (into {} (for [[rel st] scan
+                               :let [text (text-of project-root rel)]
+                               :when text]
+                           [rel {:stamp st :sha (state/put-blob! project-root text)}]))]
+    (state/with-lock project-root
+      (state/write-edn! (index-file project-root) entries)
+      (state/write-edn! (baseline-file project-root) (update-vals entries :sha))
+      (state/gc-blobs! project-root (set (map :sha (vals entries))))
+      ;; a session starts here: nothing has changed yet, so there is nothing to verify
+      (doseq [m (modules project-root)]
+        (write-verify-state! m (merge (select-keys (read-verify-state m) [:names :keys :shown :disabled])
+                                      {:tested (test-stamps m)}))))
+    (when classpath (lint/analyze-classpath! (kondo-project project-root) classpath))
+    (if (and (> (count (analysis-todo project-root scan)) background-above)
+             (analyze-in-background! project-root))
+      nil
+      (analyze! project-root scan))
+    (count entries)))
+
+(defn changes!
+  "Clojure files created or modified since formwork last saw them: [{:path rel :old text|nil
+   :new text}]. Updates what formwork has seen. Without a snapshot, takes one and returns nil."
+  [project-root]
+  (if-not (read-index project-root)
+    (do (snapshot! project-root) nil)
+    (state/with-lock project-root
+      (let [index (or (read-index project-root) {})
+            scan (files/scan project-root)
+            seen (for [[rel st] scan
+                       :let [prev (get index rel)]
+                       :when (not= st (:stamp prev))
+                       :let [text (text-of project-root rel)]
+                       :when text]
+                   {:path rel :stamp st :new text :sha (files/sha1 text) :prev prev})
+            changed (vec (for [{:keys [sha prev] :as c} seen
+                               :when (not= sha (:sha prev))]
+                           (assoc c :old (state/blob project-root (:sha prev)))))
+            index' (into (select-keys index (keys scan))
+                         (for [{:keys [path stamp new]} seen]
+                           [path {:stamp stamp :sha (state/put-blob! project-root new)}]))]
+        (when (not= index index') (state/write-edn! (index-file project-root) index'))
+        (mapv #(select-keys % [:path :old :new]) changed)))))
+
+(defn remember!
+  "Updates what formwork has seen of one file after it checked (or rewrote) it."
+  [project-root rel]
+  (state/with-lock project-root
+    (let [index (or (read-index project-root) {})
+          f (fs/path project-root rel)
+          st (files/stamp f)
+          text (when st (text-of project-root rel))]
+      (state/write-edn! (index-file project-root)
+                        (if text
+                          (assoc index rel {:stamp st :sha (state/put-blob! project-root text)})
+                          (dissoc index rel))))))
+
+(defn changes-since-baseline
+  "Clojure files whose text differs from the session baseline (new files included), or nil
+   without a baseline."
+  [project-root]
+  (when-let [base (state/read-edn (baseline-file project-root))]
+    (let [index (or (read-index project-root) {})]
+      (vec (for [[rel st] (sort (files/scan project-root))
+                 :let [sha (if (= st (:stamp (get index rel)))
+                             (:sha (get index rel))
+                             (some-> (text-of project-root rel) files/sha1))]
+                 :when (and sha (not= sha (get base rel)))]
+             {:path rel})))))
+
+(defn baseline
+  "The text of `rel` when the session started (nil for a file the session created), or
+   ::none when there is no session baseline."
+  [project-root rel]
+  (if-let [base (state/read-edn (baseline-file project-root))]
+    (state/blob project-root (get base rel))
+    ::none))
+
+(defn write-source!
+  "Rewrites project file `rel` from `expected` to `new-text` (formwork.files/write-source!)
+   and remembers the result. Returns :written, :changed or {:error message}."
+  [project-root rel expected new-text]
+  (let [r (files/write-source! (fs/path project-root rel) expected new-text)]
+    (when (= :written r) (remember! project-root rel))
+    r))
+
+(defn check-file!
+  "Checks Clojure file `rel` after a change: repairs it in place when that is safe, refreshes
+   the analysis cache and returns the formwork.check/change result. The baseline for 'new'
+   diagnostics is `before` when given, else the snapshot text."
+  [project-root rel & [{:keys [before repair? lint?] :or {repair? true lint? true}}]]
+  (let [f (fs/path project-root rel)
+        new-text (slurp (str f))
+        old-text (or before (snapshot-text project-root rel))
+        project (kondo-project project-root)
+        cfg (:config (context project-root))
+        r (check/change {:path rel :old-text old-text :new-text new-text :project project
+                         :repair? repair?
+                         :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
+                         :report (config/value cfg :lint/report)})
+        written (when (= :repaired (:status r)) (files/write-source! f new-text (:text r)))
+        r (cond
+            (or (nil? written) (= :written written)) r
+            ;; not repaired after all: say so instead of describing a change that did not happen
+            (= :changed written)
+            (assoc r :status :unreadable
+                     :note "The file changed again while formwork was checking it, so the delimiter repair was not applied; it is checked again after the next change.")
+            :else
+            (assoc r :status :unreadable
+                     :note (str "WARNING: this file does not read as Clojure, and formwork could not write the repair ("
+                                (:error written) "). Fix the delimiters: " (:summary r) ".")))]
+    (when (and (not= :unreadable (:status r)) (lintable? rel))
+      (try (lint/lint-paths [f] project) (catch Exception _ nil)))
+    (remember! project-root rel)
+    r))
+
+;; ------------------------------------------------------------------ verification state
+
+(defn- module-of
+  "A function from a file path relative to `project-root` to its module root (memoized by
+   directory)."
+  [project-root]
+  (let [by-dir (memoize (fn [dir] (or (discovery/module-root dir) project-root)))]
+    (fn [rel] (by-dir (str (fs/parent (fs/path project-root rel)))))))
+
+(defn modules
+  "The module roots of the Clojure files under `project-root`: in a monorepo every module
+   with files, otherwise just the project."
+  [project-root]
+  (let [of (module-of project-root)
+        root (str (fs/canonicalize project-root))]
+    (->> (clojure-files project-root)
+         (map of)
+         (map #(str (fs/canonicalize %)))
+         (filter #(fs/starts-with? % root))
+         (cons root)
+         distinct
+         vec)))
+
+(def config-file-names ["deps.edn" "bb.edn" "project.clj" "shadow-cljs.edn"])
+
+(defn test-stamps
+  "Stamps of everything a test result of the module at `project-root` depends on: its Clojure
+   files (not those of modules nested in it) and its project files."
+  [project-root]
+  (let [of (module-of project-root)
+        root (str (fs/canonicalize project-root))
+        scan (files/scan project-root)]
+    (into {} (concat
+              (for [rel config-file-names
+                    :let [st (files/stamp (fs/path project-root rel))]
+                    :when st]
+                [rel st])
+              (for [[rel st] scan
+                    :when (= root (str (fs/canonicalize (of rel))))]
+                [rel st])))))
+
+(defn- verify-file [project-root] (state/file project-root "verify.edn"))
+
+(defn read-verify-state
+  "What the agent knows about the tests: {:tested stamps :names :keys :shown :disabled}
+   (see formwork.verify), or nil before the first snapshot or test run."
+  [project-root]
+  (state/read-edn (verify-file project-root)))
+
+(defn write-verify-state! [project-root data]
+  (state/write-edn! (verify-file project-root) data))
+
+(defn update-verify-state!
+  "Applies `f` to the verification state under the project's lock."
+  [project-root f]
+  (state/with-lock project-root
+    (write-verify-state! project-root (f (read-verify-state project-root)))))
+
+;; ------------------------------------------------------------------ runtime / tests
+
+(defn runtime
+  "The runtime backend for the project (see formwork.runtime), as configured."
+  [project-root & [opts]]
+  (:runtime (context project-root opts)))
+
+(defn classpath
+  "The project's classpath, {:classpath s} or {:error message}."
+  [project-root & [rt]]
+  (runtime/classpath project-root (or rt (runtime project-root))))
+
+(def project-side-resources
+  "Code that runs inside the project's own process, not in formwork's."
+  ["formwork/hang.clj" "formwork/test_guard.clj" "formwork/repl_server.clj"      ; JVM
+   "formwork/bb_test_guard.clj" "formwork/bb_test_runner.clj" "formwork/bb_repl_server.clj"]) ; Babashka
+
+(defn- materialize-resources!
+  "Copies the project-side files into the state dir (the project's process needs them as
+   files, next to each other; a temporary directory when the state dir cannot be written) and
+   returns {resource path}."
+  [project-root]
+  (let [dir (or (state/ensure-dir! project-root)
+                (str (fs/create-temp-dir {:prefix "formwork-"})))]
+    (into {}
+          (for [r project-side-resources]
+            (let [target (str (fs/path dir (fs/file-name r)))
+                  content (slurp (io/resource r))]
+              (when-not (and (fs/exists? target) (= content (slurp target)))
+                (state/write! target content))
+              [r target])))))
+
+(defn test-command
+  "How to run the project's tests (`target`: all | a namespace | ns/var): {:command [...]
+   :source s} or {:error message}, :no-tests true when the project has no tests to run."
+  [{:keys [root runtime config]} target]
+  (runtime/test-command root runtime target (materialize-resources! root) (:test/command config)))
+
+;; ------------------------------------------------------------------ REPL daemon
+
+(defn started-at
+  "The start time of process `pid` as a string, or nil."
+  [pid]
+  (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) .info .startInstant (.orElse nil) str))
+
+(defn- daemon-info [project-root]
+  (state/read-edn (state/file project-root "repl.edn")))
+
+(defn process-alive?
+  "Is the process described by `info` ({:pid :started}, written by formwork) still running?
+   Checked by its process id *and* its start time, so that a process that got the id of one
+   that exited is never taken for it (or stopped)."
+  [{:keys [pid started]}]
+  (boolean (and pid
+                (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.isAlive))
+                (or (nil? started) (= started (started-at pid))))))
+
+(defn- deps-stamp
+  "When the project configuration last changed (a running REPL then has a stale classpath)."
+  [project-root]
+  (some->> ["deps.edn" "bb.edn"]
+           (map #(fs/path project-root %))
+           (filter fs/exists?)
+           seq
+           (map #(fs/file-time->millis (fs/last-modified-time %)))
+           (apply max)))
+
+(defn stop-daemon! [project-root]
+  (when-let [{:keys [pid started] :as info} (daemon-info project-root)]
+    (when (and started (process-alive? info))
+      (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.destroyForcibly)))
+    (fs/delete-if-exists (state/file project-root "repl.edn"))
+    true))
+
+(defn- start-daemon! [project-root rt]
+  (if-let [dir (state-dir project-root)]
+    (let [files (materialize-resources! project-root)
+          cmd (runtime/repl-command project-root rt files
+                                    [repl/marker "--socket" dir (or (System/getenv "FORMWORK_REPL_IDLE_MINUTES") "30")])]
+      (if (:error cmd)
+        cmd
+        (let [token (str (java.util.UUID/randomUUID))
+              token-file (fs/path dir "token")]
+          (fs/delete-if-exists (fs/path dir "repl.edn"))
+          (spit (str token-file) token)
+          (try (fs/set-posix-file-permissions token-file "rw-------") (catch Exception _ nil))
+          ;; a session of its own, so that the daemon outlives the hook or command that started it
+          (apply p/process {:dir project-root
+                            :out :write :out-file (io/file dir "repl.log")
+                            :err :out
+                            :in :pipe}
+                 (concat (when (fs/which "setsid") ["setsid"]) (:command cmd)))
+          (loop [n 0]
+            (let [info (daemon-info project-root)]
+              (cond
+                (and info (process-alive? info))
+                (let [info (assoc info :deps-stamp (deps-stamp project-root) :started (started-at (:pid info)))]
+                  (state/write-edn! (state/file project-root "repl.edn") info)
+                  (assoc info :token token :started? true))
+                (> n 900) {:error (str "The project REPL did not start within 90 s. Log:\n"
+                                       (let [log (fs/path dir "repl.log")]
+                                         (when (fs/exists? log)
+                                           (str/join "\n" (take-last 25 (str/split-lines (slurp (str log))))))))}
+                :else (do (Thread/sleep 100) (recur (inc n)))))))))
+    {:error (str "formwork cannot write its state directory " (state-path project-root)
+                 ", which the REPL needs (set FORMWORK_STATE_DIR to a writable directory).")}))
+
+(defn ensure-daemon!
+  "Returns {:port :pid :token} of the project's REPL daemon, starting it when needed (also
+   after deps.edn or bb.edn changed), or {:error message}."
+  [project-root & [rt]]
+  (let [info (daemon-info project-root)
+        alive? (and info (process-alive? info))]
+    (cond
+      (and alive? (= (:deps-stamp info) (deps-stamp project-root)))
+      (assoc info :token (str/trim (slurp (state/file project-root "token"))))
+      :else
+      (do (when info (stop-daemon! project-root))
+          (cond-> (start-daemon! project-root (or rt (runtime project-root)))
+            alive? (assoc :note ";; the project configuration changed: the REPL was restarted with the new classpath")
+            (and info (not alive?)) (assoc :note ";; the REPL process had exited and was restarted; earlier REPL definitions are gone"))))))
+
+(defn request!
+  "Sends one request to the daemon. Returns {:response m} | {:timeout true} | {:dead true}.
+   On timeout the daemon is stopped: a tight loop cannot be interrupted reliably."
+  [project-root {:keys [port token]} req timeout-ms]
+  (try
+    (with-open [sock (java.net.Socket.)]
+      (.connect sock (java.net.InetSocketAddress. (java.net.InetAddress/getLoopbackAddress) (int port)) 5000)
+      (.setSoTimeout sock (int timeout-ms))
+      (let [out (java.io.PrintWriter. (java.io.OutputStreamWriter. (.getOutputStream sock) "UTF-8") true)
+            in (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream sock) "UTF-8"))]
+        (.println out (binding [*print-length* nil *print-level* nil] (pr-str (assoc req :token token))))
+        (if-let [line (.readLine in)]
+          {:response (edn/read-string {:default (fn [_ v] v)} line)}
+          {:dead true})))
+    (catch java.net.SocketTimeoutException _
+      (stop-daemon! project-root)
+      {:timeout true})
+    (catch java.io.IOException _
+      (stop-daemon! project-root)
+      {:dead true})))

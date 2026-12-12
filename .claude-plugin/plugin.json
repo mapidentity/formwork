@@ -1,0 +1,29 @@
+{
+  "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
+  "name": "formwork",
+  "version": "0.2.0",
+  "description": "Formwork is a lightweight, model-agnostic tooling layer that gives AI coding agents automatic Clojure syntax repair, actionable diagnostics, and bounded execution. Needs Babashka.",
+  "author": {
+    "name": "mapidentity"
+  },
+  "homepage": "https://github.com/mapidentity/formwork",
+  "repository": "https://github.com/mapidentity/formwork",
+  "license": "MIT",
+  "keywords": [
+    "clojure",
+    "babashka",
+    "clj-kondo",
+    "repair"
+  ],
+  "hooks": "./hooks/hooks.json",
+  "network": {
+    "hosts": [
+      "raw.githubusercontent.com",
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "repo.clojars.org",
+      "repo1.maven.org"
+    ]
+  }
+}

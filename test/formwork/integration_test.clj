@@ -1,0 +1,411 @@
+(ns formwork.integration-test
+  "End-to-end tests: real projects in temporary directories, the real `bin/formwork` launcher
+   as a separate process, and (unless a test says otherwise) a PATH without Java or the
+   Clojure CLI. Run with `bb test:integration`."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [formwork.support :refer [*dirs* bb-project env fw hook launcher project! settings with-temp-root]]))
+
+(use-fixtures :each with-temp-root)
+
+;; ------------------------------------------------------------------ runtimes
+
+(deftest babashka-project-without-java
+  (let [dir (project! "bbproj" bb-project)]
+    (testing "doctor: Babashka runtime, the project's own test task"
+      (let [{:keys [out]} (fw dir ["doctor"])]
+        (is (str/includes? out "Runtime: Babashka"))
+        (is (str/includes? out "--init"))
+        (is (str/includes? out "Source: project"))
+        (is (str/includes? out "Status: ready"))))
+    (testing "tests run without Java, through the project's task"
+      (let [{:keys [exit out]} (fw dir ["test"])]
+        (is (= 0 exit))
+        (is (str/includes? out "all passed"))))
+    (testing "a failure, and an infinite sequence in it printed with limits"
+      (spit (str (fs/path dir "test/demo/core_test.clj"))
+            "(ns demo.core-test\n  (:require [clojure.test :refer [deftest is]]\n            [demo.core :as c]))\n\n(deftest add-test\n  (is (= 5 (c/add 2 2))))\n\n(deftest lazy-test\n  (is (= [1 2] (range))))\n")
+      (let [{:keys [exit out]} (fw dir ["test"])]
+        (is (= 1 exit))
+        (is (str/includes? out "FAIL in (add-test) (test/demo/core_test.clj:5)") "paths relative to the project")
+        (is (str/includes? out "98 99 ..."))))
+    (testing "single tests are selected with formwork's runner"
+      (let [{:keys [out]} (fw dir ["test" "demo.core-test/lazy-test"])]
+        (is (str/includes? out "Ran 1 tests"))))
+    (testing "a persistent REPL in Babashka, with reload"
+      (is (str/includes? (:out (fw dir ["eval" "(require '[demo.core :as c]) (c/add 1 2)"])) "=> 3"))
+      (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (* a b))\n")
+      (let [{:keys [out]} (fw dir ["eval" "(c/add 3 3)"])]
+        (is (str/includes? out ";; reloaded demo.core"))
+        (is (str/includes? out "=> 9")))
+      (fw dir ["repl-stop"]))
+    (testing "delimiter repair"
+      (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (* a b)\n")
+      (let [{:keys [out]} (fw dir ["after-edit" "src/demo/core.clj"])]
+        (is (str/includes? out "line 4: added `)`"))))))
+
+(deftest jvm-project-without-java
+  (let [dir (project! "jvmproj" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:extra-paths [\"test\"] :main-opts [\"-m\" \"cognitect.test-runner\"]}}}\n"
+                                 "src/app/core.clj" "(ns app.core)\n\n(defn f [x]\n  (inc x))\n"})]
+    (testing "running code needs the JVM: said plainly, nothing else breaks"
+      (let [{:keys [exit out]} (fw dir ["test"])]
+        (is (= 1 exit))
+        (is (str/includes? out "needs the Clojure CLI and a JDK")))
+      (is (str/includes? (:out (fw dir ["doctor"])) "unavailable:"))
+      (is (= "" (:out (fw dir ["verify"]))) "automatic verification has nothing to say")
+      (spit (str (fs/path dir "src/app/core.clj")) "(ns app.core)\n\n(defn f [x]\n  (inc x)\n")
+      (is (str/includes? (:out (fw dir ["after-edit" "src/app/core.clj"])) "added `)`")))
+    (testing "Babashka is never used in place of the JVM"
+      (is (not (str/includes? (:out (fw dir ["doctor"])) "Runtime: Babashka"))))))
+
+(deftest jvm-project-with-java
+  (if-not (fs/which "java")
+    (println "skipped: no java")
+    (let [dir (project! "jvmrun" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:extra-paths [\"test\"] :main-opts [\"-e\" \"(require 'app.core-test) (clojure.test/run-tests 'app.core-test)\"]}}}\n"
+                                  "src/app/core.clj" "(ns app.core)\n\n(defn f [x]\n  (inc x))\n"
+                                  "test/app/core_test.clj" "(ns app.core-test\n  (:require [clojure.test :refer [deftest is]]\n            [app.core :as c]))\n\n(deftest f-test\n  (is (= 2 (c/f 1))))\n"})
+          {:keys [exit out]} (fw dir ["test"] {:java? true})]
+      (is (= 0 exit) out)
+      (is (str/includes? out "all passed")))))
+
+(deftest mixed-babashka-and-jvm
+  (let [dir (project! "mixed" {"deps.edn" "{:paths [\"src\"]}\n"
+                               "bb.edn" "{:tasks {test (shell \"clojure -M:test\")}}\n"
+                               "src/app/core.clj" "(ns app.core)\n"})
+        {:keys [out]} (fw dir ["doctor"])]
+    (is (str/includes? out "Runtime: JVM Clojure — deps.edn; bb.edn tasks are used as commands"))
+    (is (str/includes? out "--init"))
+    (is (str/includes? out "test") "the bb task is the project's test command")))
+
+;; ------------------------------------------------------------------ linting
+
+(deftest project-lint-configuration
+  (let [dir (project! "linted" {"deps.edn" "{:paths [\"src\"]}\n"
+                                ".clj-kondo/config.edn" "{:lint-as {app.macros/defthing clojure.core/def}\n :linters {:unresolved-var {:level :error} :unused-binding {:level :off}}}\n"
+                                "src/app/core.clj" "(ns app.core (:require [clojure.string :as str]))\n"})]
+    (fw dir ["snapshot"])
+    (spit (str (fs/path dir "src/app/core.clj"))
+          "(ns app.core (:require [clojure.string :as str] [app.macros :refer [defthing]]))\n\n(defthing x 1)\n\n(defn g [unused] (str/upper x))\n")
+    (let [{:keys [out]} (fw dir ["after-edit" "src/app/core.clj"])]
+      (is (str/includes? out "error: Unresolved var: str/upper") "the project's level")
+      (is (not (str/includes? out "unused binding")) "a linter the project switched off")
+      (is (not (str/includes? out "Unresolved symbol: x")) "the project's :lint-as"))
+    (is (str/includes? (:out (fw dir ["doctor"])) "Config: .clj-kondo/config.edn"))))
+
+(deftest default-lint-configuration
+  (let [dir (project! "plain" {"bb.edn" "{:paths [\"src\"]}\n" "src/a.clj" "(ns a)\n"})]
+    (is (str/includes? (:out (fw dir ["doctor"])) "none (clj-kondo's defaults)"))
+    (fw dir ["snapshot"])
+    (spit (str (fs/path dir "src/a.clj")) "(ns a (:require [clojure.string :as str]))\n\n(defn f [] (str/upper \"x\"))\n")
+    (is (str/includes? (:out (fw dir ["after-edit" "src/a.clj"])) "error: Unresolved var: str/upper")
+        "it will not compile: an error, whatever clj-kondo's level")
+    (spit (str (fs/path dir "src/a.clj")) "(ns a (:require [clojure.string :as str]))\n\n(defn f [] (str/upper \"x\"))\n\n(defn g [] (do 1))\n")
+    (is (not (str/includes? (:out (fw dir ["after-edit" "src/a.clj"])) "redundant do")) "style is not pushed by default")
+    (testing ".formwork.edn selects by level instead"
+      (spit (str (fs/path dir ".formwork.edn")) "{:lint {:report #{:error :warning}}}\n")
+      (spit (str (fs/path dir "src/a.clj")) "(ns a (:require [clojure.string :as str]))\n\n(defn f [] (str/upper \"x\"))\n\n(defn g [] (do 1))\n\n(defn g2 [] (do 2))\n")
+      (is (str/includes? (:out (fw dir ["after-edit" "src/a.clj"])) "warning: redundant do") "a second one: new"))
+    (testing ".formwork.edn switches diagnostics off"
+      (spit (str (fs/path dir ".formwork.edn")) "{:lint {:enabled false}}\n")
+      (spit (str (fs/path dir "src/a.clj")) "(ns a)\n\n(defn h [] (nope))\n")
+      (is (= "" (:out (fw dir ["after-edit" "src/a.clj"])))))))
+
+(deftest linter-switched-off
+  (let [dir (project! "nolint" {"bb.edn" "{:paths [\"src\"]}\n" "src/a.clj" "(ns a)\n"})
+        opts {:extra {"FORMWORK_CLJ_KONDO" "none"}}]
+    (spit (str (fs/path dir "src/a.clj")) "(ns a)\n\n(defn f []\n  (undefined 1)\n")
+    (let [{:keys [out]} (fw dir ["after-edit" "src/a.clj"] opts)]
+      (is (str/includes? out "added `)`") "repair works without a linter")
+      (is (not (str/includes? out "Unresolved"))))
+    (is (str/includes? (:out (fw dir ["doctor"] opts)) "Incremental diagnostics: disabled"))))
+
+;; ------------------------------------------------------------------ formatting
+
+(def messy "(defn   scale [xs   k]\n(map (fn [x]\n(* x k))   xs))\n")
+
+(defn- formatted-project [name files]
+  (let [dir (project! name (merge {"bb.edn" "{:paths [\"src\"]}\n"
+                                   "src/a.clj" "(ns a)\n\n(def   keep-me   1)\n"}
+                                  files))]
+    (fw dir ["snapshot"])
+    (spit (str (fs/path dir "src/a.clj")) (str "(ns a)\n\n(def   keep-me   1)\n\n" messy))
+    dir))
+
+(deftest formatting-default-cljfmt
+  (let [dir (formatted-project "fmt-default" {})
+        {:keys [out]} (fw dir ["format"])
+        text (slurp (str (fs/path dir "src/a.clj")))]
+    (is (str/includes? out "cljfmt (standard settings)"))
+    (is (str/includes? out "formatted 1 form (lines 5–7)"))
+    (is (str/includes? text "(def   keep-me   1)") "an unchanged form keeps its bytes")
+    (is (str/includes? text "(defn   scale [xs   k]\n  (map (fn [x]\n         (* x k))   xs))") "standard settings: indentation only")
+    (testing "idempotent"
+      (is (= "Already formatted: nothing changed." (:out (fw dir ["format"]))))
+      (is (= text (slurp (str (fs/path dir "src/a.clj"))))))))
+
+(deftest formatting-project-cljfmt
+  (let [dir (formatted-project "fmt-cljfmt" {".cljfmt.edn" "{:remove-multiple-non-indenting-spaces? true}\n"})
+        {:keys [out]} (fw dir ["format"])
+        text (slurp (str (fs/path dir "src/a.clj")))]
+    (is (str/includes? out "cljfmt (.cljfmt.edn)"))
+    (is (str/includes? text "(defn scale [xs k]") "the project's rule")
+    (is (str/includes? text "(def   keep-me   1)") "only the changed form")))
+
+(deftest formatting-project-zprint
+  (let [dir (formatted-project "fmt-zprint" {".zprintrc" "{:width 30}\n"})
+        {:keys [out]} (fw dir ["format"])
+        text (slurp (str (fs/path dir "src/a.clj")))]
+    (is (str/includes? out "zprint (.zprintrc)"))
+    (is (str/includes? text "(defn scale\n") "zprint's layout at the project's width")
+    (is (str/includes? text "(def   keep-me   1)"))))
+
+(deftest several-formatters
+  (testing "no command decides: cljfmt by rule, reported"
+    (let [dir (project! "two-fmt" {"bb.edn" "{}\n" ".cljfmt.edn" "{}\n" ".zprintrc" "{}\n"})
+          {:keys [out]} (fw dir ["doctor"])]
+      (is (str/includes? out "Formatter: cljfmt"))
+      (is (str/includes? out "Decided by rule:"))))
+  (testing "the project's formatting command decides"
+    (let [dir (project! "two-fmt-cmd" {"bb.edn" "{:tasks {fmt (shell \"zprint -w src\")}}\n" ".cljfmt.edn" "{}\n" ".zprintrc" "{}\n"})
+          {:keys [out]} (fw dir ["doctor"])]
+      (is (str/includes? out "Formatter: zprint"))
+      (is (str/includes? out "Command: bb fmt"))
+      (is (not (str/includes? out "Decided by rule:"))))))
+
+(deftest formatting-changes-layout-only
+  (let [dir (project! "fmt-guard" {"bb.edn" "{:paths [\"src\"]}\n"
+                                   ".cljfmt.edn" "{:sort-ns-references? true}\n"
+                                   "src/a.clj" "(ns a)\n"})]
+    (fw dir ["snapshot"])
+    (spit (str (fs/path dir "src/a.clj")) "(ns a\n  (:require [clojure.string :as str]\n            [clojure.set :as set]))\n")
+    (let [{:keys [out]} (fw dir ["format"])]
+      (is (str/includes? out "would change more than layout") "reordering requires is not layout")
+      (is (str/includes? (slurp (str (fs/path dir "src/a.clj"))) "[clojure.string :as str]\n            [clojure.set")))))
+
+(deftest formatting-and-exact-text-edits
+  (testing "automatic formatting is off by default: an edit is left as the agent wrote it"
+    (let [dir (formatted-project "fmt-auto-off" {})]
+      (hook dir {:hook_event_name "SessionStart"})
+      (spit (str (fs/path dir "src/a.clj")) (str "(ns a)\n\n(def   keep-me   1)\n\n" messy))
+      (hook dir {:hook_event_name "PostToolUse" :tool_name "Write" :tool_input {:file_path "src/a.clj"}})
+      (is (str/includes? (slurp (str (fs/path dir "src/a.clj"))) messy))))
+  (testing "when switched on, the note names the lines, because an exact-text edit of them would now fail"
+    (let [dir (formatted-project "fmt-auto-edit" {".formwork.edn" "{:format {:auto :edit}}\n"})
+          r (hook dir {:hook_event_name "PostToolUse" :tool_name "Write" :tool_input {:file_path "src/a.clj"}})
+          context (get-in r [:json :hookSpecificOutput :additionalContext])]
+      (is (str/includes? (str context) "formatted 1 form (lines 5–7)"))
+      (is (str/includes? (str context) "Re-read these lines before an exact-text edit"))
+      (is (not (str/includes? (slurp (str (fs/path dir "src/a.clj"))) messy))))))
+
+(deftest formatter-unavailable
+  (let [dir (formatted-project "fmt-none" {})
+        opts {:extra {"FORMWORK_FORMATTER" "none"}}
+        {:keys [exit out]} (fw dir ["format"] opts)]
+    (is (= 1 exit))
+    (is (str/includes? out "switched off"))
+    (is (str/includes? (:out (fw dir ["after-edit" "src/a.clj"] opts)) "") "everything else still works")))
+
+;; ------------------------------------------------------------------ verification
+
+(deftest project-test-commands
+  (let [ok "bb -e '(println \"Ran 3 tests containing 3 assertions.\") (println \"0 failures, 0 errors.\")'"]
+    (testing "a Makefile target"
+      (let [dir (project! "make" {"bb.edn" "{:paths [\"src\"]}\n" "src/a.clj" "(ns a)\n"
+                                  "Makefile" (str "test:\n\t" ok "\n")})]
+        (is (str/includes? (:out (fw dir ["doctor"])) "Command: make test"))
+        (is (str/includes? (:out (fw dir ["test"])) "Ran 3 tests containing 3 assertions: all passed."))))
+    (testing ".formwork.edn wins over the project's tooling"
+      (let [dir (project! "explicit" {"bb.edn" "{:paths [\"src\"]}\n" "src/a.clj" "(ns a)\n"
+                                      "Makefile" "test:\n\tfalse\n"
+                                      ".formwork.edn" "{:test {:command [\"bb\" \"-e\" \"(println \\\"Ran 1 tests containing 1 assertions.\\\") (println \\\"0 failures, 0 errors.\\\")\"]}}\n"})
+            {:keys [out]} (fw dir ["doctor"])]
+        (is (str/includes? out "Source: formwork"))
+        (is (str/includes? (:out (fw dir ["test"])) "Ran 1 tests"))))
+    (testing "a runner without a clojure.test summary is judged by its exit status"
+      (let [dir (project! "exit" {"bb.edn" "{:paths [\"src\"]}\n" "src/a.clj" "(ns a)\n" "Makefile" "test:\n\ttrue\n"})]
+        (is (str/includes? (:out (fw dir ["test"])) "The test command succeeded"))))))
+
+(deftest automatic-verification
+  (let [dir (project! "auto" bb-project)]
+    (hook dir {:hook_event_name "SessionStart"})
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (- a b))\n")
+    (testing "off by default (the research's recommended configuration)"
+      (is (nil? (:json (hook dir {:hook_event_name "PostToolBatch"})))))
+    (testing "on when configured: the tests run once, and the result says what is new"
+      (let [r (hook dir {:hook_event_name "PostToolBatch"} {:extra {"FORMWORK_VERIFY" "batch"}})
+            context (get-in r [:json :hookSpecificOutput :additionalContext])]
+        (is (str/includes? (str context) "Tests were run automatically"))
+        (is (str/includes? (str context) "add-test"))))
+    (testing "a run the agent has already seen is not repeated"
+      (is (nil? (:json (hook dir {:hook_event_name "PostToolBatch"} {:extra {"FORMWORK_VERIFY" "batch"}})))))
+    (testing "Stop: a changed file that does not read keeps the agent working, even with verification off"
+      (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (- a b)\n\n(def x \"unterminated)\n")
+      (let [r (hook dir {:hook_event_name "Stop"})]
+        (is (= "block" (get-in r [:json :decision])))))))
+
+;; ------------------------------------------------------------------ monorepos
+
+(deftest monorepo-modules
+  (let [repo (project! "mono" {"bb.edn" "{:tasks {test (shell \"true\")}}\n"
+                               "modules/a/bb.edn" "{:paths [\"src\"] :tasks {test {:extra-paths [\"test\"] :task (do (require 'a.core-test) (clojure.test/run-tests 'a.core-test))}}}\n"
+                               "modules/a/.clj-kondo/config.edn" "{:linters {:unused-binding {:level :error}}}\n"
+                               "modules/a/src/a/core.clj" "(ns a.core)\n\n(defn f [x]\n  x)\n"
+                               "modules/a/test/a/core_test.clj" "(ns a.core-test\n  (:require [clojure.test :refer [deftest is]]\n            [a.core :as c]))\n\n(deftest f-test\n  (is (= 1 (c/f 1))))\n"
+                               "modules/b/bb.edn" "{:paths [\"src\"]}\n"
+                               "modules/b/src/b/core.clj" "(ns b.core)\n"})]
+    (fs/create-dirs (fs/path repo ".git"))
+    (testing "configuration is resolved per module"
+      (let [{:keys [out]} (fw (fs/path repo "modules/a") ["doctor"])]
+        (is (str/includes? out "Root: "))
+        (is (str/includes? out "(module of"))
+        (is (str/includes? out "Config: .clj-kondo/config.edn"))))
+    (testing "a file is checked with its own module's lint configuration"
+      (fw repo ["snapshot"])
+      (spit (str (fs/path repo "modules/a/src/a/core.clj")) "(ns a.core)\n\n(defn f [x y]\n  x)\n")
+      (spit (str (fs/path repo "modules/b/src/b/core.clj")) "(ns b.core)\n\n(defn g [x y]\n  x)\n")
+      (is (str/includes? (:out (fw repo ["after-edit" "modules/a/src/a/core.clj"])) "error: unused binding y"))
+      (is (str/includes? (:out (fw repo ["after-edit" "modules/b/src/b/core.clj"])) "warning: unused binding y")))
+    (testing "verification runs the tests of the modules that changed, each with its own command"
+      (let [{:keys [out]} (fw repo ["verify"])]
+        (is (str/includes? out "[modules/a]"))
+        (is (str/includes? out "ArityException") "module a's own tests, which the edit broke")
+        (is (str/includes? out "modules/a/src/a/core.clj:3:1"))))))
+
+;; ------------------------------------------------------------------ configuration
+
+(deftest configuration-precedence
+  (let [dir (project! "prec" {"bb.edn" "{:paths [\"src\"]}\n"
+                              ".cljfmt.edn" "{}\n"
+                              ".formwork.edn" "{:verify {:auto :batch}}\n"})]
+    (fs/create-dirs (fs/path (:root *dirs*) "config" "formwork"))
+    (spit (str (fs/path (:root *dirs*) "config" "formwork" "config.edn"))
+          "{:verify {:auto :each} :format {:formatter :zprint :auto :finish}}\n")
+    (let [s (settings dir)]
+      (is (= {:value "each" :source "user"} (select-keys (:verify/auto s) [:value :source]))
+          "automatic runs requested by an untrusted .formwork.edn: the next layer decides")
+      (is (= {:value "cljfmt" :source "project"} (:format/formatter s)) "the project's tooling beats the user")
+      (is (= {:value "finish" :source "user"} (dissoc (:format/auto s) :file)) "the user beats the default")
+      (is (= {:value [] :source "default"} (:tools s))))
+    (fw dir ["trust"])
+    (is (= {:value "batch" :source "formwork"} (dissoc (:verify/auto (settings dir)) :file)) "a trusted .formwork.edn beats the user")
+    (is (= {:value "off" :source "invocation"} (:verify/auto (settings dir {:extra {"FORMWORK_VERIFY" "off"}})))
+        "the invocation beats everything")
+    (testing "lists may be written as sets, vectors or strings"
+      (doseq [form ["#{:eval :test}" "[:eval :test]" "\"eval,test\""]]
+        (spit (str (fs/path dir ".formwork.edn")) (str "{:tools " form "}\n"))
+        (is (= #{"eval" "test"} (set (:value (:tools (settings dir))))) form)))))
+
+(deftest discovery-cache-invalidation
+  (let [dir (project! "cache" {"bb.edn" "{:paths [\"src\"]}\n"})]
+    (is (str/includes? (:out (fw dir ["doctor"])) "Formatter: cljfmt"))
+    (spit (str (fs/path dir ".zprintrc")) "{}\n")
+    (is (str/includes? (:out (fw dir ["doctor"])) "Formatter: zprint") "a new configuration file is seen at once")
+    (is (not (str/includes? (:out (fw dir ["doctor"])) "bb_test_guard.clj test")))
+    (spit (str (fs/path dir "bb.edn")) "{:paths [\"src\"] :tasks {test (shell \"true\")}}\n")
+    (is (str/includes? (:out (fw dir ["doctor"])) "bb_test_guard.clj test") "a changed bb.edn is read again")))
+
+;; ------------------------------------------------------------------ installation
+
+(deftest outside-clojure-projects
+  (let [dir (project! "website" {"index.html" "<html></html>\n" "package.json" "{\"scripts\": {\"test\": \"true\"}}\n"})]
+    (doseq [event [{:hook_event_name "SessionStart"}
+                   {:hook_event_name "PostToolUse" :tool_name "Bash" :tool_input {:command "ls"}}
+                   {:hook_event_name "Stop"}]]
+      (is (= {:exit 0 :out ""} (select-keys (hook dir event) [:exit :out]))))
+    (is (str/includes? (:out (fw dir ["doctor"])) "Status: inactive"))
+    (testing "what an adapter asks first"
+      (is (false? (:clojure-project (json/parse-string (:out (fw dir ["config" "--json"])) true)))))
+    (is (not (fs/exists? (fs/path (:root *dirs*) "cache" "formwork"))) "no state is written for it")))
+
+(deftest installed-elsewhere
+  (let [bin (fs/path (:root *dirs*) "user-bin")
+        dir (project! "other" bb-project)]
+    (fs/create-dirs bin)
+    (fs/create-sym-link (fs/path bin "formwork") launcher)
+    (let [r @(p/process {:dir dir :out :string :err :out :env (env)} (str (fs/path bin "formwork")) "test")]
+      (is (= 0 (:exit r)) (:out r))
+      (is (str/includes? (:out r) "all passed") "a symlinked launcher finds its sources"))))
+
+(deftest nothing-is-downloaded-without-setup
+  (let [dir (project! "fresh" bb-project)
+        opts {:kondo? false}]
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")
+    (testing "without clj-kondo: repair still works, diagnostics are off, nothing is fetched"
+      (is (str/includes? (:out (fw dir ["after-edit" "src/demo/core.clj"] opts)) "added `)`"))
+      (is (not (fs/exists? (fs/path (:root *dirs*) "pods")))))
+    (testing "doctor says what setup would add"
+      (let [{:keys [out]} (fw dir ["doctor"] opts)]
+        (is (str/includes? out "not installed: run `formwork setup`"))
+        (is (str/includes? out "run `formwork setup` to add clj-kondo"))))))
+
+(defn- stand-ins!
+  "Executables that append the arguments they were called with to `log` and print a passing
+   clojure.test summary: the command formwork builds becomes visible without the build tool."
+  [names log]
+  (let [d (fs/path (:root *dirs*) "stand-ins")]
+    (fs/create-dirs d)
+    (doseq [n names]
+      (let [f (fs/path d n)]
+        (spit (str f) (str "#!/bin/sh\necho \"" n " $*\" >> '" log "'\n"
+                           "echo 'Ran 1 tests containing 1 assertions.'\necho '0 failures, 0 errors.'\n"))
+        (fs/set-posix-file-permissions f "rwxr-xr-x")))
+    (str d)))
+
+(deftest leiningen-and-kaocha-commands
+  (let [log (str (fs/path (:root *dirs*) "calls.log"))
+        opts {:path-prefix (stand-ins! ["lein" "clojure" "java"] log)}
+        called (fn [dir args]
+                 (fs/delete-if-exists log)
+                 (let [r (fw dir args opts)]
+                   (assert (str/includes? (:out r) "all passed") (:out r))
+                   (str/trim (slurp log))))]
+    (testing "Leiningen: the whole suite, one namespace, one test"
+      (let [dir (project! "leinproj" {"project.clj" "(defproject demo \"0.1.0\" :dependencies [[org.clojure/clojure \"1.12.0\"]])\n"
+                                      "src/demo/core.clj" "(ns demo.core)\n"})]
+        (is (str/includes? (:out (fw dir ["doctor"] opts)) "Runtime: JVM Clojure (Leiningen)"))
+        (is (= "lein test" (called dir ["test"])))
+        (is (= "lein test demo.core-test" (called dir ["test" "demo.core-test"])))
+        (is (= "lein test :only demo.core-test/one" (called dir ["test" "demo.core-test/one"])))))
+    (testing "kaocha: --focus, with formwork's guard loaded through the alias"
+      (let [dir (project! "kaocha" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:extra-deps {lambdaisland/kaocha {:mvn/version \"1.91.1392\"}} :main-opts [\"-m\" \"kaocha.runner\"]}}}\n"
+                                    "src/demo/core.clj" "(ns demo.core)\n"})
+            c (called dir ["test" "demo.core-test/one"])]
+        (is (str/starts-with? c "clojure -Sdeps"))
+        (is (str/includes? c "test_guard.clj"))
+        (is (str/ends-with? c "-M:test:formwork/test --focus demo.core-test/one"))))
+    (testing "cognitect test-runner: -n and -v"
+      (let [dir (project! "cognitect" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:main-opts [\"-m\" \"cognitect.test-runner\"]}}}\n"
+                                       "src/demo/core.clj" "(ns demo.core)\n"})]
+        (is (str/ends-with? (called dir ["test" "demo.core-test"]) "-M:test:formwork/test -n demo.core-test"))
+        (is (str/ends-with? (called dir ["test" "demo.core-test/one"]) "-M:test:formwork/test -v demo.core-test/one"))
+        (is (str/ends-with? (called dir ["test"]) "-M:test:formwork/test") "the whole suite, guarded")))
+    (testing "an unknown runner: single tests are refused, not guessed"
+      (let [dir (project! "custom" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:main-opts [\"-m\" \"my.runner\"]}}}\n"
+                                    "src/demo/core.clj" "(ns demo.core)\n"})]
+        (is (str/includes? (:out (fw dir ["test" "demo.core-test"] opts)) "cannot select single tests"))))))
+
+(deftest doctor-names-the-installation-and-another-formwork-on-the-path
+  (let [dir (project! "app" {"bb.edn" "{:paths [\"src\"]}\n" "src/app/core.clj" "(ns app.core)\n"})
+        plain (project! "plain" {"notes.txt" "hello\n"})
+        other (fs/create-dirs (fs/path (:root *dirs*) "old-install" "bin"))
+        exe (fs/path other "formwork")
+        ran (fs/path (:root *dirs*) "old-formwork-ran")]
+    (spit (str exe) (str "#!/bin/sh\ntouch '" ran "'\n"))
+    (fs/set-posix-file-permissions exe "rwxr-xr-x")
+    (testing "without another formwork, doctor says which installation runs"
+      (let [out (:out (fw dir ["doctor"]))]
+        (is (str/includes? out (str "Installation: formwork " (str/trim (slurp "resources/formwork/VERSION")))))
+        (is (re-find #"`formwork` on the PATH: (none|this installation)" out))))
+    (testing "an earlier formwork on the PATH is named, in projects and outside them, and not run"
+      (doseq [d [dir plain]]
+        (let [out (:out (fw d ["doctor"] {:path-prefix (str other)}))]
+          (is (str/includes? out (str exe " is ANOTHER installation")) out)))
+      (is (not (fs/exists? ran))))
+    (testing "the launcher itself, reached through a link on the PATH, is this installation"
+      (let [links (fs/create-dirs (fs/path (:root *dirs*) "links"))]
+        (fs/create-sym-link (fs/path links "formwork") (fs/absolutize launcher))
+        (is (str/includes? (:out (fw dir ["doctor"] {:path-prefix (str links)}))
+                           "`formwork` on the PATH: this installation"))))))

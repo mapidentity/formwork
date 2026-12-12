@@ -1,0 +1,248 @@
+# Configuration and reference
+
+formwork needs no configuration: it reads what the project already has. This page covers what
+it reads, how to override it, and the command line.
+
+## What formwork finds in a project
+
+A directory is a Clojure project when it has `deps.edn`, `bb.edn`, `project.clj` (containing
+`defproject`) or `shadow-cljs.edn`. formwork looks for one in the directory and in every
+directory above it. Elsewhere it does nothing: no output, no state, no tools.
+
+| | where formwork looks | used for |
+|---|---|---|
+| lint configuration | `.clj-kondo/` (config and imported configs) | diagnostics exactly as clj-kondo reports them for this project |
+| formatter | `.cljfmt.edn`, `.cljfmt.clj`, `cljfmt.edn`, `:cljfmt` in `project.clj`; `.zprintrc`, `.zprint.edn`; a formatting task or script that names one | which formatter, with which settings |
+| test command | `bb.edn` task `test`, `Makefile` target `test`, `deps.edn` alias `:test`, `lein test`, `package.json` script `test` | how the project tests itself |
+| runtime | the project files above | Babashka, the Clojure CLI (JVM), Leiningen, or none |
+
+`formwork doctor` shows what was found and what formwork will do with it. `formwork config`
+shows every effective setting with the layer it came from.
+
+```
+Project: app
+Root: /home/me/src/app
+
+Runtime: Babashka — bb.edn
+  bb: /usr/local/bin/bb; test paths: test
+
+Linter: clj-kondo
+  Config: .clj-kondo/config.edn
+  Source: project
+  Executable: /usr/local/bin/clj-kondo (PATH)
+
+Formatter: cljfmt
+  Config: .cljfmt.edn
+  Source: project
+  Available: yes
+
+Verification:
+  Command: bb --init …/bb_test_guard.clj test
+  Source: project
+
+Formwork:
+  Delimiter repair: enabled
+  Incremental diagnostics: enabled (pushed: broken, suspicious)
+  Formatter available: yes
+  Automatic formatting: disabled (default)
+  Automatic verification: disabled (default)
+  Execution safeguards: enabled (deadline, bounded printing)
+  Agent tools: none
+
+Installation: formwork 0.2.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
+  `formwork` on the PATH: none
+
+Status: ready
+```
+
+When the project leaves a choice open, formwork decides by a fixed rule, and `doctor` lists the
+decision under "Decided by rule", with the setting that overrides it. Examples: two formatters
+are configured and no formatting command names one; there are several test commands.
+
+## Precedence
+
+When something should differ from what formwork finds, the first of these that sets it wins:
+
+1. **Invocation**: command-line options and `FORMWORK_*` environment variables.
+2. **`.formwork.edn`** in the project (or module) root.
+3. **The project's tooling** (above).
+4. **Your preferences**: `$XDG_CONFIG_HOME/formwork/config.edn`
+   (default `~/.config/formwork/config.edn`).
+5. **Defaults**.
+
+`.formwork.edn` and the user file only control *integration*: what runs automatically, which
+command, which formatter. Lint rules stay in `.clj-kondo/` and formatting rules in the
+formatter's own file. formwork never duplicates them.
+
+## `.formwork.edn`
+
+```clojure
+{:verify {:auto :batch}                 ; :off (default) | :batch (end of turn) | :each (every change)
+ :test   {:command ["make" "test"]}     ; instead of the discovered command
+ :format {:formatter :zprint            ; :cljfmt (default) | :zprint | :none
+          :auto :finish                 ; :off (default) | :edit | :batch | :finish
+          :command ["bb" "fmt"]}        ; the project's command for `formwork format --project-command`
+ :lint   {:enabled true                 ; false: no diagnostics
+          :report #{:broken :suspicious}} ; what is pushed: by kind (default; also :style)
+                                        ; or by the project's levels: #{:error :warning}
+ :tools  #{:eval :test}                 ; also :outline :replace-form :insert-form
+ :runtime :auto}                        ; :jvm | :lein | :bb | :none
+```
+
+Configuration keys may still change before 1.0. A change is listed in the
+[changelog](../CHANGELOG.md).
+
+## Trust: who may switch on automatic test runs
+
+Automatic verification runs the project's test command without anyone asking for it, so a
+repository cannot switch it on for you.
+
+- **A project's request**: `{:verify {:auto …}}` in `.formwork.edn` takes effect only after
+  `formwork trust` in the project (`/formwork trust` in Pi, `/formwork:trust` in Claude Code).
+  Trust covers the file's content as it is at that moment. A changed file needs trusting again,
+  and `formwork trust --remove` withdraws it. Until then, `doctor` shows the request.
+- **Your own choice**: `FORMWORK_VERIFY=batch`, or `{:verify {:auto :batch}}` in your user
+  configuration. This works anywhere, without trust.
+
+Trust is recorded in `$XDG_CONFIG_HOME/formwork/trusted.edn`. [SECURITY.md](../SECURITY.md)
+lists everything that runs project code, and when.
+
+## Formatting
+
+Formatting is off unless you ask for it. formwork does not define a style.
+
+- **Which formatter**: the one the project configures (cljfmt or zprint, with the project's
+  settings). Without one, cljfmt with its standard settings. Override with `:format/formatter`
+  or `FORMWORK_FORMATTER`.
+- **What it touches**: only the top-level forms changed in this session (`--all`: whole files),
+  and only their layout. A formatted form whose tokens differ from the original (reordered
+  requires, for instance) is left alone and reported.
+- **When**: on request (`formwork format`), or automatically with `:format {:auto …}`:
+
+  | value | when |
+  |---|---|
+  | `:edit` | after each edit |
+  | `:batch` | after the last edit of a turn |
+  | `:finish` | when the agent finishes |
+
+  Automatic formatting changes text the model may hold in its context, and its effect on agents
+  has not been measured (see [research.md](research.md)).
+- **The project's own command**: `formwork format --project-command` runs the project's
+  formatting task (or `:format {:command …}`) for the whole project.
+- cljfmt and zprint run as libraries inside Babashka. `formwork setup` fetches the one the
+  project uses.
+
+## Verification
+
+- **Which command.** The first that exists:
+  1. `.formwork.edn`;
+  2. a `test` task in `bb.edn`;
+  3. a `test` target in the `Makefile`;
+  4. the `:test` alias in `deps.edn`;
+  5. `lein test`;
+  6. a `test` script in `package.json`.
+- **Safeguards.**
+  - A `bb` command runs with formwork's guard loaded (`bb --init`), and `clojure -M:test` with
+    the JVM guard: deadline, bounded printing, and on the JVM a report of what each thread
+    waits for.
+  - Other commands run as they are, with a deadline.
+  - Single tests (`formwork test NS/VAR`) use the runtime's own runner.
+- **When.** On request (`formwork verify`, `formwork test`), or automatically after the last
+  change of a turn (`:batch`) or after each change (`:each`); see Trust above. The report says
+  what is *newly* failing or passing.
+- **Slow suites.** Automatic verification switches itself off after a run longer than 45 s.
+  For harnesses that wait only a limited time for a hook, use
+  `formwork hook --batch-budget SECONDS`.
+
+**Babashka projects** (`bb.edn` only) need nothing but Babashka. **JVM projects** (`deps.edn`,
+`project.clj`) need a JDK and the Clojure CLI or Leiningen *to run their tests and REPL*.
+Without them, everything that does not run project code still works (repair, diagnostics,
+formatting), and `formwork test` says what is missing. Babashka is never used in place of the
+JVM for a JVM project.
+
+## Monorepos and nested repositories
+
+- **Modules.** Each file belongs to the nearest directory above it with a project file (its
+  module). Configuration, diagnostics and test commands are per module, and `formwork verify`
+  runs the tests of each module with changes.
+- **Nested repositories.** A nested git repository (a submodule, a vendored checkout, a
+  worktree inside the project) is another project, and its files are left to it.
+
+## Environment variables
+
+| variable | effect |
+|---|---|
+| `FORMWORK_VERIFY` | `off`, `batch`, `each` |
+| `FORMWORK_FORMAT_AUTO` | `off`, `edit`, `batch`, `finish` |
+| `FORMWORK_FORMATTER` | `cljfmt`, `zprint`, `none` |
+| `FORMWORK_TOOLS` | comma list of agent tools, or `none` |
+| `FORMWORK_RUNTIME` | `auto`, `jvm`, `lein`, `bb`, `none` |
+| `FORMWORK_CLJ_KONDO` | a path to clj-kondo, or `none` |
+| `FORMWORK_BB` | the `bb` to use |
+| `FORMWORK_STATE_DIR` | where state is kept |
+| `FORMWORK_BIN` | Pi only: the launcher the extension runs instead of its own |
+
+## Command line
+
+```
+formwork doctor | config | setup | version
+formwork trust [--remove]           let this project's .formwork.edn switch on automatic verification
+formwork after-edit FILE            check one changed file: repair, new diagnostics
+formwork snapshot                   remember all Clojure files (session start)
+formwork after-command              the same check for everything changed since
+formwork verify                     run the tests if files changed since they last ran; report what is new
+formwork check FILE...              report only; changes nothing
+formwork fix FILE...                delimiter repair only
+formwork format [FILE...]           format the forms changed this session (--all: whole files)
+formwork test [all | NS | NS/VAR]   fresh process, condensed report
+formwork eval [CODE] [--ns NS]      persistent project REPL
+formwork outline PATH               forms of a file / namespaces of a directory
+formwork replace-form FILE NAME     new code on stdin
+formwork insert-form FILE [--before NAME | --after NAME]
+formwork guard on | off | status    JVM: the guard for every test run of this user
+formwork hook                       Claude-Code-style hook adapter
+formwork mcp                        MCP server (stdio, experimental)
+```
+
+- `--json` gives every result as JSON, and `--project DIR` sets the project root.
+- Exit status:
+  - 0: nothing to do, or done;
+  - 1: the agent should look at this;
+  - 2: usage error;
+  - 3: formwork itself failed.
+- `formwork hook` exits 0 or 1 only, so a failure inside formwork never blocks the agent.
+- The form tools, `outline` and `format FILE` act only on files inside the repository (or,
+  outside one, the project) they were started in.
+
+**Other harnesses**:
+- **Command hooks** (Qwen Code, Codex CLI, Claude Code without the plugin): `formwork hook`
+  reads the hook event on stdin and answers in the hook protocol. Example settings are in
+  `adapters/`.
+- **MCP** (experimental): `{"mcpServers": {"formwork": {"command": "formwork", "args": ["mcp"]}}}`.
+  An MCP server cannot see edits made with the client's own tools, so it runs the pending checks
+  before each of its own tool calls. Prefer hooks or an extension where the harness has them.
+- **Anything else**: call `formwork after-edit FILE` after an edit, `formwork after-command`
+  after a shell command and `formwork verify` at the end of a turn, and append what they print
+  to what the model reads.
+
+## State and files
+
+- **Inside the project**: nothing, with one exception. When the project already has
+  `.clj-kondo/.cache`, clj-kondo's analysis cache is kept there, as any clj-kondo run in the
+  project does.
+- **Per project**, under `~/.cache/formwork/<name>-<hash>/` (`$XDG_CACHE_HOME` is respected; on
+  Windows `%LOCALAPPDATA%\formwork`; `FORMWORK_STATE_DIR` overrides):
+  - the file snapshot used for deltas;
+  - the discovery cache;
+  - otherwise the clj-kondo cache;
+  - what the agent has been told;
+  - the REPL's connection file.
+- **Robustness**: state files are written atomically, and concurrent formwork processes for one
+  project take turns. Damaged or unwritable state is ignored, and formwork then works without
+  it.
+- **Large projects**: the first cross-namespace analysis runs in the background.
+- **The REPL** ends with `formwork repl-stop` or after 30 minutes without a request.
+
+**Downloads** happen only in `formwork setup`: clj-kondo into Babashka's pod repository
+(`~/.babashka/pods`) and the formatter library into `~/.m2`. After that, formwork needs no
+network.

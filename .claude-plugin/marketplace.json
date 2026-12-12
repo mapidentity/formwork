@@ -1,0 +1,14 @@
+{
+  "name": "formwork",
+  "owner": {
+    "name": "mapidentity"
+  },
+  "description": "Formwork is a lightweight, model-agnostic tooling layer that gives AI coding agents automatic Clojure syntax repair, actionable diagnostics, and bounded execution.",
+  "plugins": [
+    {
+      "name": "formwork",
+      "source": "./",
+      "description": "Formwork is a lightweight, model-agnostic tooling layer that gives AI coding agents automatic Clojure syntax repair, actionable diagnostics, and bounded execution. Needs Babashka."
+    }
+  ]
+}

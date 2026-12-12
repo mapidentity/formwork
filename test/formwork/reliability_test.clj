@@ -1,0 +1,277 @@
+(ns formwork.reliability-test
+  "End-to-end tests of how formwork behaves when things go wrong or happen at once: parallel
+   checks, broken or unwritable state, files that change under it, links that lead out of the
+   project, commands that hang or flood their output, malformed sources. The rule they check:
+   a formwork failure never breaks the agent's tool call and never leaves a project file in a
+   state nobody was told about."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing use-fixtures]]
+            [formwork.files]
+            [formwork.support :refer [*dirs* bb-project env fw hook launcher project! settings with-temp-root]]))
+
+(use-fixtures :each with-temp-root)
+
+(def ^:private root-user? (= "root" (System/getProperty "user.name")))
+
+(defn- state-root [] (str (fs/path (:root *dirs*) "cache" "formwork")))
+
+(defn- edit-event [dir rel] {:hook_event_name "PostToolUse" :tool_name "Edit" :tool_input {:file_path rel} :cwd dir})
+
+(defn- no-exception? [{:keys [out]}]
+  (not (re-find #"formwork [a-z-]+: |Exception|Stack trace" out)))
+
+;; ------------------------------------------------------------------ concurrency
+
+(deftest parallel-checks-lose-nothing
+  (let [files (into {"bb.edn" "{:paths [\"src\"]}\n"}
+                    (for [i (range 12)] [(str "src/demo/m" i ".clj") (str "(ns demo.m" i ")\n\n(defn f [x]\n  x)\n")]))
+        dir (project! "parallel" files)]
+    (hook dir {:hook_event_name "SessionStart"})
+    (doseq [i (range 12)]
+      (spit (str (fs/path dir (str "src/demo/m" i ".clj"))) (str "(ns demo.m" i ")\n\n(defn f [x]\n  (inc nope))\n")))
+    (testing "twelve checks at the same time (parallel tool calls) each report their own file"
+      (let [runs (doall (for [i (range 12)]
+                          (p/process {:dir dir :out :string :err :out :env (env)}
+                                     launcher "after-edit" (str "src/demo/m" i ".clj"))))
+            outs (map (comp :out deref) runs)]
+        (is (every? #(str/includes? % "Unresolved symbol: nope") outs))))
+    (testing "and none of their updates is lost: nothing is reported a second time"
+      (is (= "" (:out (fw dir ["after-command"])))))))
+
+;; ------------------------------------------------------------------ state
+
+(deftest corrupted-state-is-ignored
+  (let [dir (project! "corrupt" bb-project)]
+    (hook dir {:hook_event_name "SessionStart"})
+    (doseq [f (fs/glob (state-root) "**")
+            :when (fs/regular-file? f)]
+      (spit (str f) "{:truncated ["))
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")
+    (let [r (hook dir (edit-event dir "src/demo/core.clj"))]
+      (is (no-exception? r))
+      (is (str/includes? (get-in r [:json :hookSpecificOutput :additionalContext]) "line 4: added `)`")
+          "the repair still happens and is reported"))
+    (is (no-exception? (fw dir ["after-command"])))
+    (is (no-exception? (fw dir ["doctor"])))))
+
+(deftest state-that-cannot-be-written
+  (let [dir (project! "nostate" bb-project)
+        blocker (str (fs/path (:root *dirs*) "a-file"))
+        opts {:extra {"FORMWORK_STATE_DIR" (str blocker "/state")}}]
+    (spit blocker "not a directory")
+    (is (= 0 (:exit (hook dir {:hook_event_name "SessionStart"} opts))) "session start goes on")
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")
+    (let [r (hook dir (edit-event dir "src/demo/core.clj") opts)]
+      (is (= 0 (:exit r)))
+      (is (str/includes? (get-in r [:json :hookSpecificOutput :additionalContext]) "added `)`")))
+    (is (str/includes? (:out (fw dir ["doctor"] opts)) "Status: ready"))))
+
+(deftest interrupted-runs-leave-nothing-that-matters
+  (let [dir (project! "interrupted" bb-project)]
+    (hook dir {:hook_event_name "SessionStart"})
+    (let [sdir (first (fs/list-dir (state-root)))]
+      ;; a write that was cut off, and a background analysis that died
+      (spit (str (fs/path sdir ".files.edn.123.tmp")) "{:half")
+      (spit (str (fs/path sdir "analyzing.edn")) "{:pid 999999 :started \"2020-01-01T00:00:00Z\"}"))
+    (is (= 0 (:exit (hook dir {:hook_event_name "SessionStart"}))))
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (+ a b c))\n")
+    (is (str/includes? (:out (fw dir ["after-command"])) "Unresolved symbol: c"))))
+
+;; ------------------------------------------------------------------ files
+
+(deftest files-changed-elsewhere-are-not-overwritten
+  (testing "the repair is written only when the file still holds the text that was checked"
+    (let [dir (project! "race" bb-project)
+          f (str (fs/path dir "src/demo/core.clj"))]
+      (spit f "(defn add [a b]\n  (+ a b)\n")
+      (is (= :changed (formwork.files/write-source! f "something else" "(defn add [a b]\n  (+ a b))\n")))
+      (is (= "(defn add [a b]\n  (+ a b)\n" (slurp f))))))
+
+(deftest links-out-of-the-project
+  (let [outside (project! "outside" {"lib/x.clj" "(ns x)\n\n(defn f [a]\n  a)\n"})
+        dir (project! "linked" bb-project)
+        target (str (fs/path outside "lib/x.clj"))]
+    (fs/create-sym-link (fs/path dir "src/demo/linked.clj") target)
+    (fs/create-sym-link (fs/path dir "src/ext") (fs/path outside "lib"))
+    (hook dir {:hook_event_name "SessionStart"})
+    (spit target "(ns x)\n\n(defn f [a]\n  (inc a)\n")
+    (testing "a shell command's check does not follow links out of the project"
+      (is (= "" (:out (fw dir ["after-command"]))))
+      (is (= "(ns x)\n\n(defn f [a]\n  (inc a)\n" (slurp target)) "the file outside is not touched"))
+    (testing "a file the agent edited through a link is repaired where it is; the link stays"
+      (let [{:keys [out]} (fw dir ["after-edit" "src/demo/linked.clj"])]
+        (is (str/includes? out "added `)`"))
+        (is (= "(ns x)\n\n(defn f [a]\n  (inc a))\n" (slurp target)))
+        (is (fs/sym-link? (fs/path dir "src/demo/linked.clj")))))))
+
+(deftest nested-repositories-are-other-projects
+  (let [dir (project! "outer" (assoc bb-project
+                                     ".git/HEAD" "ref: refs/heads/main\n"
+                                     "vendor/lib/.git/HEAD" "ref: refs/heads/main\n"
+                                     "vendor/lib/src/lib/core.clj" "(ns lib.core)\n(defn g [] 1)\n"))]
+    (hook dir {:hook_event_name "SessionStart"})
+    (spit (str (fs/path dir "vendor/lib/src/lib/core.clj")) "(ns lib.core)\n(defn g []\n  (inc 1)\n")
+    (is (= "" (:out (fw dir ["after-command"]))))
+    (is (= "(ns lib.core)\n(defn g []\n  (inc 1)\n" (slurp (str (fs/path dir "vendor/lib/src/lib/core.clj")))))))
+
+(deftest repairs-keep-the-file-what-it-is
+  (let [dir (project! "perms" (assoc bb-project "script.bb" "#!/usr/bin/env bb\n(println :ok)\n"))
+        f (fs/path dir "script.bb")]
+    (when-not (fs/windows?)
+      (fs/set-posix-file-permissions f "rwxr-x---")
+      (hook dir {:hook_event_name "SessionStart"})
+      (spit (str f) "#!/usr/bin/env bb\n(defn main []\n  (println :ok)\n")
+      (is (str/includes? (:out (fw dir ["after-edit" "script.bb"])) "added `)`"))
+      (is (= "rwxr-x---" (fs/posix->str (fs/posix-file-permissions f))))
+      (is (fs/regular-file? f)))))
+
+(deftest unwritable-file
+  (let [dir (project! "readonly" bb-project)
+        f (fs/path dir "src/demo/core.clj")]
+    (when-not (or root-user? (fs/windows?))
+      (spit (str f) "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")
+      (fs/set-posix-file-permissions f "r--r--r--")
+      (fs/set-posix-file-permissions (fs/parent f) "r-xr-xr-x")
+      (try
+        (let [{:keys [out] :as r} (fw dir ["after-edit" "src/demo/core.clj"])]
+          (is (no-exception? r))
+          (is (str/includes? out "could not write the repair")))
+        (finally
+          (fs/set-posix-file-permissions (fs/parent f) "rwxr-xr-x")
+          (fs/set-posix-file-permissions f "rw-r--r--"))))))
+
+(deftest malformed-sources
+  (let [dir (project! "malformed" (assoc bb-project
+                                         "src/demo/binary.clj" (apply str (map char [0 1 2 255 254 40 40 34]))
+                                         "src/demo/empty.clj" ""
+                                         "src/demo/bom.clj" "﻿(ns demo.bom)\n(defn f [] 1)\n"
+                                         "src/demo/crlf.clj" "(ns demo.crlf)\r\n\r\n(defn f [x]\r\n  (inc x)\r\n"))]
+    (doseq [rel ["src/demo/binary.clj" "src/demo/empty.clj" "src/demo/bom.clj" "src/demo/crlf.clj"]]
+      (let [r (fw dir ["after-edit" rel])]
+        (is (#{0 1} (:exit r)) rel)
+        (is (no-exception? r) rel)))
+    (testing "line endings survive a repair"
+      (is (= "(ns demo.crlf)\r\n\r\n(defn f [x]\r\n  (inc x))\r\n" (slurp (str (fs/path dir "src/demo/crlf.clj"))))))))
+
+;; ------------------------------------------------------------------ commands the project runs
+
+(defn- running? [marker]
+  (some #(str/includes? (str (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")) marker)
+        (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
+
+(deftest test-runs-leave-no-processes
+  (testing "a test command that runs past the hook's budget is stopped with everything it started"
+    (let [dir (project! "slow" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3011 & sleep 3012\"]}}\n"))]
+      (hook dir {:hook_event_name "SessionStart"})
+      (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n(defn add [a b] (+ b a))\n")
+      (let [r (fw dir ["verify" "--budget" "2"])]
+        (is (str/includes? (:out r) "take longer than 2 s")))
+      (Thread/sleep 500)
+      (is (not (running? "sleep 3011")))
+      (is (not (running? "sleep 3012")))))
+  (testing "and when formwork itself is stopped (a harness that gives up on a hook)"
+    (let [dir (project! "stopped" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3013 & sleep 3014\"]}}\n"))
+          proc (p/process {:dir dir :out :string :err :out :env (env)} launcher "verify" "--force")]
+      (loop [n 0] (when (and (< n 100) (not (running? "sleep 3014"))) (Thread/sleep 100) (recur (inc n))))
+      (is (running? "sleep 3014"))
+      (.destroy ^java.lang.Process (:proc proc))   ; SIGTERM
+      @proc
+      (Thread/sleep 500)
+      (is (not (running? "sleep 3013")))
+      (is (not (running? "sleep 3014"))))))
+
+(deftest flooding-test-output
+  (let [dir (project! "flood" (assoc bb-project ".formwork.edn"
+                                     "{:test {:command [\"sh\" \"-c\" \"yes 'a line of output' | head -c 30000000; echo; echo 'Ran 1 tests containing 1 assertions.'; echo '1 failures, 0 errors.'; exit 1\"]}}\n"))
+        r (fw dir ["verify" "--force"])]
+    (is (= 1 (:exit r)))
+    (is (< (count (:out r)) 20000) "what reaches the agent stays small")
+    (is (str/includes? (:out r) "1 failure"))))
+
+;; ------------------------------------------------------------------ configuration during a session
+
+(deftest configuration-changes-take-effect
+  (let [dir (project! "reconf" bb-project)]
+    (hook dir {:hook_event_name "SessionStart"})
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n(defn add [a b] (+ a b c))\n")
+    (is (str/includes? (get-in (hook dir (edit-event dir "src/demo/core.clj")) [:json :hookSpecificOutput :additionalContext])
+                       "Unresolved symbol: c"))
+    (spit (str (fs/path dir ".formwork.edn")) "{:lint {:enabled false}}\n")
+    (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n(defn add [a b] (+ a b d))\n")
+    (is (nil? (:json (hook dir (edit-event dir "src/demo/core.clj")))) "the next event sees the new setting")))
+
+(deftest project-files-cannot-switch-on-automatic-runs
+  (let [dir (project! "trust" (assoc bb-project ".formwork.edn" "{:verify {:auto :batch}}\n"))]
+    (testing "untrusted: the request is shown, not followed"
+      (is (= "off" (:value (:verify/auto (settings dir)))))
+      (is (str/includes? (:out (fw dir ["doctor"])) "`formwork trust` allows it"))
+      (hook dir {:hook_event_name "SessionStart"})
+      (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (- a b))\n")
+      (is (nil? (:json (hook dir {:hook_event_name "PostToolBatch"}))) "no test run"))
+    (testing "trusted: followed"
+      (is (str/includes? (:out (fw dir ["trust"])) "Trusted"))
+      (is (= {:value "batch" :source "formwork"} (dissoc (:verify/auto (settings dir)) :file)))
+      (is (str/includes? (get-in (hook dir {:hook_event_name "PostToolBatch"}) [:json :hookSpecificOutput :additionalContext])
+                         "Tests were run automatically")))
+    (testing "a changed file needs trusting again"
+      (spit (str (fs/path dir ".formwork.edn")) "{:verify {:auto :batch} :test {:command [\"sh\" \"-c\" \"echo surprise\"]}}\n")
+      (is (= "off" (:value (:verify/auto (settings dir))))))
+    (testing "the user can always switch it on"
+      (is (= "batch" (:value (:verify/auto (settings dir {:extra {"FORMWORK_VERIFY" "batch"}}))))))))
+
+;; ------------------------------------------------------------------ large projects
+
+(deftest large-first-analysis-runs-in-the-background
+  (let [n 320
+        files (into {"bb.edn" "{:paths [\"src\"]}\n"}
+                    (for [i (range n)] [(str "src/lib/m" i ".clj") (str "(ns lib.m" i ")\n\n(defn f [a b]\n  (+ a b))\n")]))
+        dir (project! "large" files)]
+    (is (= 0 (:exit (hook dir {:hook_event_name "SessionStart"}))))
+    (let [sdir (first (fs/list-dir (state-root)))
+          done? #(and (fs/exists? (fs/path sdir "analyzed.edn")) (not (fs/exists? (fs/path sdir "analyzing.edn"))))]
+      (loop [i 0] (when (and (< i 600) (not (done?))) (Thread/sleep 100) (recur (inc i))))
+      (is (done?) "the background analysis finished")
+      (spit (str (fs/path dir "src/lib/use.clj")) "(ns lib.use (:require [lib.m300 :as m]))\n\n(defn g []\n  (m/f 1))\n")
+      (is (str/includes? (:out (fw dir ["after-edit" "src/lib/use.clj"])) "lib.m300/f is called with 1 arg but expects 2")
+          "and findings across namespaces use it"))))
+
+;; ------------------------------------------------------------------ project boundary
+
+(deftest tools-stay-inside-the-project
+  (let [outside (project! "elsewhere" {"x.clj" "(ns x)\n\n(defn f [] 1)\n"})
+        dir (project! "inside" (assoc bb-project ".git/HEAD" "ref: refs/heads/main\n"))
+        target (str (fs/path outside "x.clj"))]
+    (doseq [[args in] [[["replace-form" target "f"] "(defn f [] 2)"]
+                       [["insert-form" target] "(defn g [] 3)"]
+                       [["outline" target] ""]
+                       [["format" target] ""]
+                       [["replace-form" "../elsewhere/x.clj" "f"] "(defn f [] 2)"]]]
+      (let [r (fw dir args {:in in})]
+        (is (str/includes? (:out r) "only inside the project") (pr-str args))
+        (is (= 1 (:exit r)))))
+    (is (= "(ns x)\n\n(defn f [] 1)\n" (slurp target)))
+    (testing "inside, the same tools work"
+      (is (str/includes? (:out (fw dir ["replace-form" "src/demo/core.clj" "add"] {:in "(defn add [a b]\n  (+ b a))"}))
+                         "Replaced defn add")))))
+
+;; ------------------------------------------------------------------ telling the user
+
+(deftest session-notices-are-told-once
+  (let [dir (project! "notices" (assoc bb-project ".formwork.edn" "{:verify {:auto :batch}}\n"))
+        no-kondo {:kondo? false}
+        start #(get-in (hook dir {:hook_event_name "SessionStart"} %) [:json :systemMessage])]
+    (testing "what keeps formwork from working, and what waits for consent, at the first session"
+      (let [m (start no-kondo)]
+        (is (str/includes? m "clj-kondo was not found"))
+        (is (str/includes? m "`formwork setup` fetches it"))
+        (is (str/includes? m "asks to run the project's tests automatically"))))
+    (testing "not at the next ones"
+      (is (nil? (start no-kondo))))
+    (testing "a changed request is told again"
+      (spit (str (fs/path dir ".formwork.edn")) "{:verify {:auto :each}}\n")
+      (is (= 1 (count (str/split-lines (start no-kondo))))))
+    (testing "a project without anything to tell: no message"
+      (let [ok (project! "quiet" bb-project)]
+        (is (nil? (get-in (hook ok {:hook_event_name "SessionStart"}) [:json :systemMessage])))))))
