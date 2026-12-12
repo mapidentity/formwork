@@ -25,7 +25,12 @@ jobs:
           curl -sSLf https://raw.githubusercontent.com/clj-kondo/clj-kondo/master/script/install-clj-kondo -o "$RUNNER_TEMP/install-kondo"
           bash "$RUNNER_TEMP/install-kondo" --dir "$HOME/.local/bin" --version 2026.12.07
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: bb --version && clj-kondo --version && uname -a
+      - name: Clojure CLI, so the JVM end-to-end test runs (the runners have a JDK)
+        shell: bash
+        run: |
+          curl -sSLf https://github.com/clojure/brew-install/releases/download/1.12.8.1686/posix-install.sh -o "$RUNNER_TEMP/install-clojure"
+          bash "$RUNNER_TEMP/install-clojure" --prefix "$HOME/.local"
+      - run: bb --version && clj-kondo --version && clojure --version && java -version 2>&1 | head -1 && uname -a
       - name: Formatter libraries for the tests
         run: bb test:setup
       - name: Unit tests

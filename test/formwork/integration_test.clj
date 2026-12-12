@@ -62,14 +62,26 @@
       (is (not (str/includes? (:out (fw dir ["doctor"])) "Runtime: Babashka"))))))
 
 (deftest jvm-project-with-java
-  (if-not (fs/which "java")
-    (println "skipped: no java")
+  (if-not (and (fs/which "java") (fs/which "clojure"))
+    (println "skipped: needs `java` and `clojure` on the PATH")
     (let [dir (project! "jvmrun" {"deps.edn" "{:paths [\"src\"] :aliases {:test {:extra-paths [\"test\"] :main-opts [\"-e\" \"(require 'app.core-test) (clojure.test/run-tests 'app.core-test)\"]}}}\n"
                                   "src/app/core.clj" "(ns app.core)\n\n(defn f [x]\n  (inc x))\n"
                                   "test/app/core_test.clj" "(ns app.core-test\n  (:require [clojure.test :refer [deftest is]]\n            [app.core :as c]))\n\n(deftest f-test\n  (is (= 2 (c/f 1))))\n"})
           {:keys [exit out]} (fw dir ["test"] {:java? true})]
       (is (= 0 exit) out)
       (is (str/includes? out "all passed")))))
+
+(deftest jvm-project-with-a-jdk-but-no-clojure-cli
+  (if-let [java (fs/which "java")]
+    (let [bin (fs/path (:root *dirs*) "jdk-only")
+          dir (project! "jvmhalf" {"deps.edn" "{:paths [\"src\"]}\n"
+                                   "src/app/core.clj" "(ns app.core)\n"})]
+      (fs/create-dirs bin)
+      (fs/create-sym-link (fs/path bin "java") java)
+      (let [{:keys [exit out]} (fw dir ["test"] {:path-prefix (str bin)})]
+        (is (= 1 exit))
+        (is (str/includes? out "a JDK, and no `clojure` was found.") out)))
+    (println "skipped: no java")))
 
 (deftest mixed-babashka-and-jvm
   (let [dir (project! "mixed" {"deps.edn" "{:paths [\"src\"]}\n"

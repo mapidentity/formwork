@@ -83,14 +83,14 @@
            (when-not (and clj java)
              (str "This is a deps.edn project: running its code needs the Clojure CLI and a JDK, and "
                   (cond (and (not clj) (not java)) "neither `clojure` nor `java` was"
-                        (not clj) "`clojure` was"
+                        (not clj) "no `clojure` was"
                         :else "no `java` was")
                   " found. Repair, diagnostics and form tools work without them.")))
     :lein (let [lein (fs/which "lein") java (java-executable)]
             (when-not (and lein java)
               (str "This is a Leiningen project: running its code needs Leiningen and a JDK, and "
                    (cond (and (not lein) (not java)) "neither `lein` nor `java` was"
-                         (not lein) "`lein` was"
+                         (not lein) "no `lein` was"
                          :else "no `java` was")
                    " found. Repair, diagnostics and form tools work without them.")))
     :bb (when-not (bb-executable) "No `bb` executable was found to run the project with.")
