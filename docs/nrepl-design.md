@@ -1,8 +1,35 @@
 # formwork and the project's own nREPL: design
 
-Status: **proposed, for review** (2026-12-13; revised the same day after review). Attaching is
-not implemented. Every default stays as it is: the `clj_eval` tool is off, and when it is switched
-on it evaluates in a process formwork starts.
+Status: **proposed** (2026-12-13; revised after two reviews the same day). Attaching is not
+implemented, and is not part of Step 0 or 0.4.0. Every default stays as it is: the `clj_eval`
+tool is off, and when it is switched on it evaluates in a process formwork starts.
+
+**Policies adopted in the second review** (these are decided; the rest of the document follows
+them):
+1. **Discovery does not authorize evaluation.** A port file, a `.nrepl-port` or a listener found
+   on the machine is never enough (§6, rule 1).
+2. **Authorization is explicit and scoped** to the session root, the port file and the runtime
+   identity the person was shown (§4).
+3. **Authorization is revocable:** `formwork attach --off` withdraws it at once; the next call
+   finds no grant.
+4. **Seven days at most.** A grant lapses seven days after it was given, however much it is used
+   (a maximum lifetime, not an idle timeout), and earlier when withdrawn.
+5. **A changed runtime identity invalidates the grant.** It is withdrawn, not suspended, and the
+   person is asked again.
+6. **No automatic restart following by default.** Following a restart without asking is an
+   experimental opt-in, Linux only (`--follow-restarts`, §4, with its limits).
+7. **No silent fallback to another runtime**: not to another REPL at the same port, not to the
+   managed REPL. A call without a usable grant fails and says why (Open decision 3).
+8. **Lifecycle-changing operations need a separate, explicit authorization**, given and
+   withdrawn on its own (`formwork attach --allow-lifecycle`, `--allow-lifecycle off`), never by
+   a project file (§5).
+9. **Attached evaluation is never described as read-only** (§5).
+10. **Separate agent namespaces do not isolate application state** (§5).
+11. **formwork never terminates a developer-owned JVM**, nor signals or restarts it (§7).
+12. **When the runtime identity cannot be established reliably, approval is renewed:** a process
+    whose identity rests only on what it says about itself (macOS, a tunnel, a server that does
+    not evaluate the identity expression) is used only with a grant made for that very process,
+    and any change asks again (§4).
 
 **Revised after review:**
 - The project-side half that needs no connection, load reports and pointing ("Step 0"), is
@@ -312,19 +339,29 @@ another of their processes, by another user's, or by nothing.
 - **At every call:**
   - the same identity: used;
   - a listener of another user (Linux): refused, the grant withdrawn, and the person told;
-  - a different process (the REPL restarted, or something else listens): **not used until the
-    person runs `formwork attach` again**. The one exception is opt-in: with `formwork attach
-    --follow-restarts`, on Linux, a new process is used without asking when the socket is
+  - a different process (the REPL restarted, or something else listens): **the grant is
+    withdrawn**, and the call fails with "the REPL at … is not the process you allowed (it
+    restarted, or something else listens there); run `formwork attach` to allow it". Nothing
+    falls back to another runtime. The one exception is an experimental opt-in: with `formwork
+    attach --follow-restarts`, on Linux, a new process is used without asking when the socket is
     verified as this user's and bound to the claimed process, and `user.dir` and the module's
-    sources on the classpath are unchanged; the agent and `doctor` are told "the REPL
-    restarted".
+    sources on the classpath are unchanged; the grant then names the new identity, keeps its
+    original expiry, and the agent and `doctor` are told "the REPL restarted".
   - no identity at all (the expression fails, times out, or the server does not evaluate): not
-    used.
-- **Expiry.** A grant also lapses after 7 days without an attached call, and with `formwork
-  attach --off`. Discovery alone never renews it.
-- **Limits.** Through a tunnel (§6) the local socket belongs to `ssh`: the owner check cannot
-  pass, so `--follow-restarts` has no effect there. A process of the same user can always
-  pretend to be the REPL; the boundary against that is the operating-system user (§6, rule 5).
+    used, and the grant is withdrawn.
+  - an identity that cannot be verified (macOS, a tunnel): used only while it is exactly the
+    one granted; `--follow-restarts` has no effect, so every restart asks again.
+- **Expiry.** A grant lapses seven days after it was given, whether it is used or not (a
+  maximum lifetime: using it does not extend it), and at once with `formwork attach --off`.
+  Discovery never renews it. A lifecycle authorization (§5) lapses with its grant.
+- **Limits of following restarts** (why it stays experimental): Linux only; the check proves
+  that the new listener is a process of this user bound to that socket, not that it is the
+  developer's intended application (a different checkout started in the same directory passes);
+  the classpath digest is compared for the module's sources only, so changed dependencies do not
+  ask again; and it adds `/proc` parsing that has to follow kernel formats. Through a tunnel (§6)
+  the local socket belongs to `ssh`: the owner check cannot pass, so `--follow-restarts` has no
+  effect there. A process of the same user can always pretend to be the REPL; the boundary
+  against that is the operating-system user (§6, rule 5).
 
 The REPL is accepted for a module when its `user.dir` is the port file's directory (for a
 granted port without a file: inside the session root) and that module's source directories are on
@@ -414,8 +451,9 @@ formwork itself loads nothing at either level.
 
 **Lifecycle operations need the developer** (revised after review; reverses Open decision 6).
 Operations that change what the whole process is, rather than a value in it, are refused unless
-the person allowed them when granting (`formwork attach --allow-lifecycle`, shown in the grant
-and the header):
+the person allowed them separately: `formwork attach --allow-lifecycle`, asked for on its own
+after the grant, shown in the grant and the header, withdrawn with `--allow-lifecycle off`
+without withdrawing the grant, and lapsing with it:
 - reloading everything: tools.namespace's `refresh` and `refresh-all`, clj-reload's `reload`;
 - the system's lifecycle: Integrant REPL's `reset`, `reset-all`, `halt`, `go`, `init`;
   Component's `start`, `stop`, `start-system`, `stop-system`; mount's `start`, `stop`;
@@ -580,8 +618,9 @@ disposable one:
 **Rules:**
 
 1. **Discovery is not authorization.** A REPL is used only with a grant for the session root,
-   made by a person with `formwork attach`, for the runtime identity it shows (§4). Another
-   process at the same port needs the person again.
+   made by a person with `formwork attach`, for the runtime identity it shows (§4), for seven
+   days at most, revocable at any time. Another process at the same port withdraws the grant
+   and needs the person again.
    - The command shows what it found: port file, versions, `user.dir`, modules served,
      safeguards (whether busy loops can be stopped).
    - It asks for confirmation in a terminal. It also shows the project's `:reload` level and
@@ -821,7 +860,7 @@ invite it to try.
 | unavailable optional parts | no `interrupt` in `describe` → deadline means "stopped waiting", said so; no cider ops → plain errors | fake |
 | no Java on the client | the attachment suite against Babashka's server with `PATH` holding only `bb` (as in Appendix A) | bb |
 | hooks never evaluate | after-edit, after-command, Stop and SessionStart with a grant in place: the recording fake receives no operation at all | fake |
-| runtime identity and renewal | grant, then restart the REPL on the same port file: not used until `formwork attach` again; with `--follow-restarts` on Linux: used, "the REPL restarted" said once; a listener of another user (a second test user) on the granted port: refused and the grant withdrawn; a server that does not evaluate the identity expression: not used; a grant unused for 7 days: lapsed | bb, JVM, two users |
+| runtime identity and renewal | grant, then restart the REPL on the same port file: the call fails, the grant is withdrawn, nothing else is used, until `formwork attach` again; with `--follow-restarts` on Linux: used, "the REPL restarted" said once, the original expiry kept; a grant 7 days old: lapsed although used daily; `--off`: the next call has no grant; a server that cannot answer the identity expression: never used | bb, JVM |
 | loopback only | a port file in a project and `.formwork.edn` naming a host: never connected anywhere but 127.0.0.1/::1 (the recording fake listens on another interface and receives nothing) | fake |
 | lifecycle operations | `refresh`, Integrant `reset`, `add-lib` and a function listed under `:lifecycle`: refused with the setting named; allowed after `formwork attach --allow-lifecycle`; a `.formwork.edn` cannot allow them | fake, JVM |
 | scratch namespaces | two sessions define `helper`: two namespaces, neither value replaced; a session that ended and one idle for 24 h (clock injected): removed at the next call of another session, never from a hook; `--clean` removes all | JVM |
@@ -881,18 +920,20 @@ Each with a recommendation.
    the lifecycle of §5 (recommended: neither the developer's helpers nor another agent's are
    replaced by accident). Or one shared `formwork.scratch`, or `user`, where clojure-mcp
    evaluates. None of them isolates application state.
-3. **Falling back to the managed REPL** when the granted REPL is down. No (recommended: live
+3. **Falling back to the managed REPL** when the granted REPL is down. **Decided: no** (policy
+   7 above). Was: no (recommended: live
    state and reloading differ, and the agent should not have to notice a switch). Or yes,
    announced in the header.
-4. **Grant scope.** Revised after review: per session root, port file *and runtime identity*; a
-   restart asks again, unless the person chose `--follow-restarts` and the socket owner can be
-   verified (Linux); lapses after 7 days unused (recommended, §4). The earlier recommendation,
+4. **Grant scope.** **Decided** (policies 2–6, 12): per session root, port file *and runtime
+   identity*; a changed identity withdraws the grant; `--follow-restarts` is an experimental
+   Linux opt-in; seven days at most from the grant, revocable. Before: lapsed after 7 days
+   unused. The earlier recommendation,
    per port file until withdrawn, trusted whatever listens there next. A user-wide "any of my
    projects" stays rejected: it comes close to switching on because something was discovered.
 5. **Concurrency.** One formwork evaluation at a time per REPL (recommended), or calls in
    parallel.
-6. **Reset, refresh and `add-lib` calls.** Revised after review: refused unless the person
-   allows lifecycle operations when granting (recommended, §5). The earlier recommendation,
+6. **Reset, refresh and `add-lib` calls.** **Decided** (policy 8): refused unless the person
+   gives the separate lifecycle authorization (§5). The earlier recommendation,
    allowed as the agent's choice with the log as the record, let an agent restart the
    developer's system without the developer.
 7. **Loading changed files** (§5). formwork never loads; the project's tools do. The agent's
