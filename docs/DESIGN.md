@@ -425,9 +425,9 @@ model.
 
 - A REPL that is the project's running process (nREPL), not a second one formwork starts. A design
   is proposed for review in [nrepl-design.md](nrepl-design.md) (2026-12-13; not implemented). It
-  narrows the first idea noted here. By default the agent works in its own namespace and nothing
-  loads project files. Per project, the developer can let the agent load files, or have formwork
-  reload what the agent changed (plus the dependents that captured it) with a plain
-  `require :reload` before the agent's own evaluations. Files whose reload would disturb the
-  running system are held back, and hooks never reload. formwork does not detect a project's own
-  watchers or loaders; the developer says.
+  narrows the first idea noted here. formwork never loads project files into the developer's
+  REPL: that is the job of the project's own tools. Instead, an optional development dependency
+  lets the project's loader report what it loaded and what failed, and formwork's hooks bring
+  the report to the agent next to the edit that caused it (and keep it working at Stop while such
+  a load fails). By default the agent works in its own namespace; a project setting can let it
+  load files itself.
