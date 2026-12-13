@@ -46,6 +46,8 @@ the evidence for reloading came from the worker, the reasons against it from the
   REPL. conj-2026's inspector maps a clicked element to `file:line:col`; parens-to-production's,
   on ClojureStorm, to the call and the database query behind it. It is attached to the developer's
   next message; nothing wakes the agent (§5).
+- **Where it leads.** [loop-vision.md](loop-vision.md) describes the loop these steps start:
+  the scenarios that gain, the ideas past step 0, their order and their guardrails.
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
   (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
@@ -987,8 +989,14 @@ Each with a recommendation.
       clearest test of the loop with the developer in it), or later.
     - **Where a pointer goes** when several agent sessions are open in the project: to the one
       the developer writes to next (recommended), or to all of them.
-    - **What a pointer carries.** A location plus whatever map the project adds, bounded
-      (recommended: parens-to-production's flow result fits as it is), or a fixed schema.
+    - **What a pointer carries.** Addresses in a small shared vocabulary (location, var, trace,
+      database basis and entity: loop-vision.md §4) plus whatever map the project adds, bounded
+      (recommended: parens-to-production's flow result fits), or a fixed schema. Element text
+      and values only when the person adds them: page text is written by the application's
+      users and reaches the model.
+    - **`report/load!`.** A ready-made call around the project's own load that reports success,
+      failure and the warnings printed during the load (loop-vision.md §3.4). Recommended for v1:
+      it makes the integration one line.
 17. **Workers inside the flow.** An agent the developer works with may hand a task to a worker,
     such as a local model. The worker works in its own environment (a worktree, its own managed
     REPL) and returns a change (recommended: it is then optimized as a worker, and the developer's

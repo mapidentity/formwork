@@ -453,3 +453,4 @@ returns a change (nrepl-design.md, Open decision 17).
   keep it working at Stop while such a load fails). The same dependency lets the developer point
   the agent at code or a value in the running application, attached to their next message. By
   default the agent works in its own namespace; a project setting can let it load files itself.
+  Where this can lead, with the scenarios that gain: [loop-vision.md](loop-vision.md).
