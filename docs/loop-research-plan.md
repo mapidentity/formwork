@@ -1,9 +1,9 @@
 # The live development loop: research plan
 
-Status: **a plan, not run** (2026-12-13). It replaces the experiment proposed in
-[nrepl-design.md](nrepl-design.md) §9. Nothing here is a result: the only measurements of the
-loop so far are its overhead and five single runs that show the mechanism works
-([loop-design.md](loop-design.md) §12–§14). Labels as in [DESIGN.md](DESIGN.md).
+Status: **a plan, not run** (2026-12-13, extended the same day after the second review). It
+replaces the experiment proposed in [nrepl-design.md](nrepl-design.md) §9. Nothing here is a
+result: the only measurements of the loop so far are its overhead; the rest are demonstrations
+(§7). Labels as in [DESIGN.md](DESIGN.md).
 
 **The objective** is the least combined work for the developer and the agent to reach a correct
 change in a running application, not the fewest model tokens. More context and live evaluation
@@ -89,6 +89,8 @@ Measured in every run where they apply; how each is obtained:
 | metric | definition | source |
 |---|---|---|
 | **task correctness** | the hidden checks pass in a fresh process, and the running application has loaded the final revision of every changed file | checks; the loop events (written in every arm) |
+| evidence level reached | the strongest of the five levels (loop-design §4) the run produced for each changed file: valid source, loaded, observed live, loads in a fresh process, checks pass | kondo, loop events, fresh-process run, checks |
+| claim precision | of the runs whose final message claims success, the share that pass the hidden checks in a fresh process; claims classified by the level they cite | final message, classified blind to arm |
 | time from intent to verified change | wall clock from the developer's first message to the first moment both checks pass | harness log, check runner |
 | developer messages | messages the (simulated) developer sends, including answers | harness log |
 | manual interventions | the developer acts outside the conversation: restarting the application, reloading by hand, reverting | scripted rules for the simulated developer; observation in the human pilot |
@@ -159,7 +161,52 @@ margin. All runs, all tasks, all metrics are reported, including those that favo
 - The experimenter built formwork: held-out tasks written by others, blind classification of
   claims, and the frozen analysis address that.
 
-## 7. Not now
+## 7. Demonstrations so far, and what they are not
+
+| what | kind | shows | does not show |
+|---|---|---|---|
+| loop-design §14 runs 1–5, 8 (real models, n = 1 each) | demonstration | the mechanism works with real agents: pointers arrive, loads are reported truthfully, the chosen session alone gets a pointer, a model with no pointer did not invent one | any effect on correctness, speed, cost or developer effort |
+| runs 6–7, 9–10 (scripted agents; real hooks, loaders, browser) | deterministic test of formwork | formwork's side: attribution, states, delivery, targeting, restarts, two applications | anything about agents |
+| `report/test/formwork/stale_test.clj` | deterministic fixture | a rename loads everywhere while the old definition stays and a fresh process fails | how often agents meet it |
+| `test/perf/loop_overhead.clj` | measurement | the hooks' cost (loop-design §12) | — |
+
+No controlled comparison has been run. Nothing above supports a claim that the loop helps.
+
+## 8. Further questions (added after the second review)
+
+These extend the two experiments. Each says where it is measured, so that none needs a separate
+programme. They are not hypotheses yet: hypotheses are fixed in §5 before the first held-out
+run that measures them.
+
+1. **Loading is not behavioural correctness.** How often does a run end with every change
+   *loaded* (level 2 of loop-design §4) while the hidden checks fail (level 5)? Does "loaded"
+   lead agents to claim the change works without checking? Measured in Experiment 1 (A–B). Each
+   final message is classified by the strongest evidence level the run actually had, against
+   what the message claims. The *incorrect claims about runtime state* and *loaded but not
+   effective* metrics (§4) are its components.
+2. **Stale definitions.** A task kind with renames, removals and moved definitions, built on the
+   deterministic fixture's pattern. Measure how often a run passes the live check but fails the
+   fresh-process check, and whether the agent notices. If formwork ever reports leftover
+   definitions (loop-design §16, open 1), an arm with that note against one without it, with
+   false positives counted.
+3. **Fresh-process reproducibility.** Every run ends with a fresh-process load and check (level 4)
+   next to the live one. This gives the rate of runs where the two disagree, by arm, and whether
+   agents run fresh checks unprompted (run 2 tried to and was refused by its permission mode).
+4. **Several agents on one project.** Two sessions on one running application, as in runs 8–9:
+   - tasks on separate files and on overlapping ones;
+   - misdelivery (zero by construction; measured anyway);
+   - the developer's effort to choose a session;
+   - one agent's edits superseding the other's ("changed after your last edit");
+   - conflicting edits, and the time to a correct state of both changes.
+   Measured with the simulated developer, as Experiment 2's P arms, plus a small human pilot for
+   the effort of choosing.
+5. **Evidence-backed completion claims.** How reliable is the agent's "done"? It is measured as
+   precision: of the runs whose final message claims success, how many pass the hidden checks
+   in a fresh process. The question is whether loader feedback raises that precision or only
+   the agent's confidence (A–B, exploratory). It is also measured whether the agent's claims
+   cite evidence at the right level ("loaded" vs "tests pass" vs "works").
+
+## 9. Not now
 
 Step 0 is implemented and validated without this programme. Running it needs a decision, as the
 research's experiments did: it takes the model server for days, and its results decide defaults.
