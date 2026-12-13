@@ -416,10 +416,34 @@ files, but `after-edit` looked for one in the module.
 - **Outside a project** the Pi adapter now checks the Clojure files the agent edits, as the hooks
   do; nothing else runs there.
 
-Tested: `monorepo-root-without-a-project-file`, `monorepo-root-with-a-project-file` and
-`what-is-not-a-monorepo-root` (integration), and the Pi scenarios `other-tools-and-stopping`,
-`monorepo-root` and `outside-a-project`. Not yet run inside Claude Code, Qwen Code or Pi with a
-model.
+Tested: `monorepo-root-without-a-project-file`, `monorepo-root-with-a-project-file`,
+`monorepo-root-verifies-its-modules` and `what-is-not-a-monorepo-root` (integration), and the Pi
+scenarios `other-tools-and-stopping`, `monorepo-root` and `outside-a-project`.
+
+**With a model (2026-12-13).** Claude Code 2.1.346, Qwen Code 0.29.9 and Pi 1.9.1, each driving
+the research's local model (Qwen4-35B-A3B, UD-Q3_K_XL; Claude Code through an
+Anthropic-compatible endpoint), as an unprivileged user, Babashka 1.13.231, clj-kondo
+v2026.12.07. The fixture: a git repository with two projects below a root without a project file,
+`app` (Clojure CLI, an old unused-binding warning) and `lib` (Babashka, a test that `average`
+returns 0 for no numbers). One run per harness and scenario: these check behaviour, they measure
+nothing.
+
+| | Claude Code | Qwen Code | Pi |
+|---|---|---|---|
+| at the monorepo root, `FORMWORK_VERIFY=batch`, the agent writes `average` without the empty case | the first run found a bug: no tests ran (fixed, below); then `[lib] … 1 error` with the failing assertion after the batch, the agent fixed it, all pass, Stop silent | the same report, appended to the edit's result | the same report, after the edit |
+| an edit in `app` | `app`'s old warning not reported as new | | |
+| a tool of another kind writes a broken file: an MCP server's (Claude Code, Qwen Code), another extension's (Pi) | the delimiter repaired and the new warning, on the MCP tool's result; the agent fixed the warning | the same; the tool came through Qwen Code's `tool_call` wrapper, and the hook was given the MCP tool's own name | the same, with "(The command ran before this fix …)" |
+| outside a project (Pi) | | | the new warning on the edit |
+
+The bug: the hooks pass the session's root as `--project`, which `verify` took to mean "only this
+project"; a monorepo root has no tests of its own, so automatic verification never ran there
+(`formwork verify` typed at the root worked). The hooks now verify the root's modules that
+changed; `--project` typed by hand still names one project.
+
+In Qwen Code and Pi the agent kept the one-line `average` the prompt asked for and said that the
+test fails; Stop and its Pi counterpart did not repeat it, by design: what the agent was told
+after its last change is not told again. Their blocking path is covered by the tests above, not
+by these runs, as are the repair refusal and the text before an edit.
 
 ### Two setups, optimized apart **[judgment]**
 
