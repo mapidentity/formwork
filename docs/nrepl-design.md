@@ -27,7 +27,8 @@ REPL is a second process without any of that.
   interrupts only its own evaluations. It never starts, stops, restarts, resets or changes the
   classpath, and hooks never evaluate there. It reloads only what the agent changed, only right
   before the agent's own evaluation, only if the person who granted access chose that, and never
-  where the project reloads by itself (§5).
+  where the project loads its own files, with a watcher or a loader of its own. There it also
+  refuses the agent's own loading forms, which would undo the project's loading (§5).
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
   (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
@@ -184,8 +185,9 @@ tool. A runtime is a description plus two operations:
  :versions    {:nrepl "1.8.0" :clojure "1.12.8" :java "25"}
  :safeguards  {:deadline :interrupt :hard-stop false :wait-report true :print-bounds true
                :output-cap :client :reload :formwork :restart false}}
-;; :reload is :formwork (formwork reloads what the agent changed), :project (the project reloads
-;; by itself; formwork never does) or :none (nobody does; the agent is told what is stale)
+;; :reload is :formwork (formwork reloads what the agent changed), :project (the project loads
+;; its own files; formwork loads nothing and refuses the agent's loading forms) or :none (nobody
+;; does; the agent is told what is stale and may reload by itself)
 
 (evaluate! runtime {:code s :ns s :timeout-s n}) ;=> {:status :results :out :notes :header}
 (report runtime)                                 ;=> lines for doctor
@@ -292,6 +294,7 @@ Attaching does not switch the agent's tool on: `:tools` still decides whether th
 - reloads from a hook or on an edit, reloads a namespace the agent did not change, unmaps vars
   (the managed REPL's clean slate), or calls refresh, reset, halt, start or stop functions
   (tools.namespace, Integrant, Component, mount). What it does reload, and when, is below.
+- loads or reloads anything where the project loads its own files (`:project` mode, below).
 - `require`s a namespace that is not loaded. Loading runs its top-level forms in the
   developer's process. When `ns` names an unloaded namespace, the call fails and tells the agent
   to require it itself.
@@ -379,56 +382,127 @@ attaching (Open decision 7).
   - the managed REPL's clean slate: unmapping the vars of a namespace the developer's running
     system uses would break it.
 
-**When the project reloads by itself** **[judgment]**. Some development setups reload on their
-own:
-- a file watcher (beholder, hawk, dirwatch) wired to a reload or a reset (clj-reload,
-  tools.namespace, an Integrant or Component reset);
+**When the project loads its own files** **[judgment]**. Some development setups load changed
+files by themselves, or load them their own way:
+- a file watcher (beholder, hawk, dirwatch, or a thread that polls) wired to a reload or a reset
+  (clj-reload, tools.namespace, an Integrant or Component reset);
 - ring-devel's `wrap-reload`, which reloads changed namespaces on the next HTTP request;
-- Clerk's `:watch-paths`, which re-evaluates a changed notebook.
+- Clerk's `:watch-paths`, which re-evaluates a changed notebook;
+- a loader of the project's own, which loads a file differently from `require`.
+
+`mapidentity/conj-2026`, a Clojure/conj 2026 demo (commit 78d75fc), has both a watcher and its
+own loader **[read]**:
+- **Its own loader.** View namespaces (files ending in `views.clj`) are loaded by
+  `dev.inspector/tr-load!`:
+  - it reads them with tools.reader's indexing reader, so every Hiccup vector keeps its file,
+    line and column;
+  - it then wraps every view function (`alter-var-root`) and indexes its call sites.
+
+  Clojure's own reader keeps positions on lists only. Read with the reader `load` uses, a vector
+  literal had no metadata; read with tools.reader's indexing reader, it had
+  `{:file "demo/views.clj", :line 1, :column 12, …}` **[tested]**. The project's README warns
+  that `load-file` or an editor's eval-on-save removes the metadata its inspector depends on.
+- **A watcher of its own.** A daemon thread polls `src/`, `dev/`, `resources/` and `static/`
+  every 200 ms:
+  - tools.namespace works out what changed and what depends on it;
+  - views go through `tr-load!`, everything else through `load-file`, and the views are tagged
+    again after any other namespace loads;
+  - a failed load stops the batch, and the file is retried at the next scan.
+
+  The watcher starts with the application (`(start!)` in `user`), not with the REPL.
+- **No library gives it away.** Its `:dev` alias adds tools.namespace, tools.reader and
+  data.json, and none of the watcher libraries above.
 
 In such a REPL:
-- **The agent's edits go live without formwork.** They reach the running application as soon as
-  they are written, half-finished states included. formwork's own repairs and formatting write
-  files too, so a broken edit can be loaded (and fail in the developer's log) before the repair
-  that follows it.
+- **The agent's edits go live without formwork**, while the watcher runs. They reach the
+  running application as soon as they are written, half-finished states included. formwork's own
+  repairs and formatting write files too, so a broken edit can be loaded (and fail in the
+  developer's log) before the repair that follows it.
+- **A plain `require` undoes the project's loading.** In conj-2026,
+  `(require 'demo.views :reload)` would redefine the views with Clojure's reader and without the
+  wrappers, whether formwork or the agent sends it. The inspector then loses that namespace.
+  - The watcher does not repair it. tools.namespace reloads a file only when the file's
+    modification time is newer than its last scan (checked in tools.namespace 1.5.0) **[read]**,
+    and the file has not changed. The views stay untagged until someone saves the file again.
+  - Reloading capturing dependents would spread the damage: a view namespace that uses a
+    changed macro would be reloaded the plain way too.
 - **A formwork reload would race the project's.** Clojure does not serialize `require` between
   threads: only `requiring-resolve` takes the load lock (`clojure.lang.RT/REQUIRE_LOCK`, checked
-  in Clojure 1.12.8) **[read]**. Taking that lock would not help, because watchers call plain
-  `require`. Two threads loading one namespace can leave the agent's evaluation looking at a
-  half-loaded namespace.
+  in Clojure 1.12.8) **[read]**.
+  - Taking that lock would not help, because watchers call plain `require` or `load-file`.
+  - Two threads loading one namespace can leave the agent's evaluation looking at a half-loaded
+    namespace.
+  - conj-2026's watcher looks every 200 ms, so a reload soon after an edit can overlap with it.
 - **formwork's note would be wrong.** "Not reloaded: shop.inventory" is false when a watcher
   reloaded it.
 
-So formwork reloads in exactly one mode and stands aside otherwise:
-- **The grant asks** whether the REPL reloads changed files by itself, giving three modes:
-  - `:formwork`: formwork reloads what the agent changed;
-  - `:project`: the project reloads, and formwork never does;
-  - `:none`: nobody reloads, and the note lists what is stale.
-- **Hints, read from files, pre-fill the answer:**
-  - dependencies on beholder, hawk, dirwatch, clj-reload or ring-devel in `deps.edn` aliases or
-    `project.clj` profiles;
-  - calls such as `wrap-reload`, `beholder/watch`, `hawk/watch!` or `auto-reset` in development
-    sources (`user.clj`, `dev/`).
+So formwork loads in exactly one mode and stands aside otherwise.
+- **The grant asks** who loads changed files, giving three modes:
+  - `:formwork`: formwork reloads what the agent changed (above);
+  - `:project`: the project loads its own files, its own way. formwork loads nothing and refuses
+    the agent's loading forms (below);
+  - `:none`: nobody reloads. The note lists what is stale, and the agent may reload by itself.
+- **Signs, read from files, pre-fill the answer.** They look at what development code *does*,
+  not which library it uses: conj-2026 uses none of the watcher libraries. Development code is
+  `user.clj` and the paths that only development aliases or profiles add (a `deps.edn` alias's
+  `:extra-paths`, the `:dev` profile of `project.clj`).
+  - **These pre-select `:project`:** development code that loads source files itself
+    (`load-file`, `load-reader`, `Compiler/load`, or `eval` of forms it reads), or that watches
+    files (beholder, hawk, dirwatch, `java.nio.file.WatchService`, Clerk's `:watch-paths`).
+    conj-2026 has the first in `dev/dev/watcher.clj` (`load-file`) and in
+    `dev/dev/inspector.clj` (forms read with tools.reader, then `eval`).
+  - **These are only shown:**
+    - the same calls inside a `(comment …)` block, which runs only when the developer evaluates
+      it;
+    - `wrap-reload`;
+    - reload or reset functions the developer calls by hand (tools.namespace `refresh`,
+      clj-reload, Integrant, Component, mount);
+    - library dependencies on their own.
 
-  Hints cannot tell whether a watcher runs. splint's development namespace, for one, depends on
-  beholder and clj-reload but starts its watcher from a `(comment …)` block, so it runs only when
-  the developer evaluates it **[read]**. So the hints pre-fill the answer, the person decides, and
-  `doctor` shows the hints.
-- **A check at run time** **[hypothesis]**. Before formwork reloads a namespace to which the
-  agent's change added a definition, it asks the REPL, in the same read-only request, whether
-  that var already exists. If it does, something else has reloaded the file. formwork then stops
-  reloading for the rest of the session and says so once to the agent and in `doctor`, with a
-  suggestion to change the grant. This catches added definitions only; a changed body cannot be
-  told apart.
-- **In `:project` mode the agent is told** in the description and the header: "This REPL reloads
-  files itself when they change: what you write is live in the running application at once,
-  finished or not. formwork does not reload." Before evaluating, formwork waits until the agent's
-  last change is at least a moment old (1 s by default, settable in the grant), so that a
-  watcher's debounce can pass **[hypothesis]**. Whether the watcher has *finished* cannot be seen
-  from outside.
-- **`wrap-reload` is the in-between case.** It reloads only when a request arrives, so the
-  agent's evaluations would otherwise run the old code, and `:formwork` mode is reasonable. A
-  request that arrives during formwork's reload still races it, and the grant prompt says so.
+  splint is an example of the first. Its development namespace depends on beholder and
+  clj-reload, but it starts its watcher from a `(comment …)` block, and that watcher rebuilds a
+  configuration, not code **[read]**.
+
+  The person decides, and `doctor` shows every sign it found. Choosing `:formwork` against a
+  pre-selecting sign needs a second confirmation that names the sign, with "no" as the default:
+  "dev/dev/inspector.clj loads files itself (reads them, then `eval`). formwork's
+  `require :reload` would load them differently. Reload anyway?"
+- **A check at run time** **[hypothesis]**. This is a backstop for watchers that no sign shows,
+  in `:formwork` mode.
+  - Before formwork reloads a namespace to which the agent's change added a definition, it asks
+    the REPL, in the same read-only request, whether that var already exists.
+  - If it does, something else has reloaded the file. formwork then stops reloading for the rest
+    of the session. It says so once to the agent and in `doctor`, and suggests changing the grant.
+  - This catches added definitions only; a changed body cannot be told apart. It cannot protect
+    a project like conj-2026, where one plain reload of a changed body already does the damage.
+    There only the signs and the person's answer protect it.
+- **In `:project` mode:**
+  - **formwork loads nothing:** no reload, and no dependents.
+  - **The agent's own loading forms are refused,** in the same way as the forms that end the
+    process (§6). These are `require` or `use` with `:reload` or `:reload-all`, `load-file`,
+    `load`, `load-reader`, tools.namespace's `refresh` and clj-reload's `reload`. The answer:
+    "This project loads its files through its own code (dev/dev/watcher.clj). Save the file and
+    let the project load it: loading it another way can undo what the project's loader does." It
+    is a textual check against accidents, not a boundary.
+  - **A top-level definition** (`def`, `defn`) evaluated in a project namespace bypasses the
+    loader as well. It is not refused, because redefining a function is ordinary REPL work. The
+    result says so once per namespace: "demo.views/recipe-card is now the definition you
+    evaluated, not the one the project's loader made; save the file to have the project load
+    it."
+  - **The agent is told** in the description and the header (§8).
+  - **Was the change loaded?** **[hypothesis]**
+    - Before evaluating, formwork waits until the agent's last change is at least 1 s old
+      (settable in the grant), which is longer than conj-2026's 200 ms poll.
+    - If the change added a definition that the REPL still lacks, the result says: "Your change
+      to src/demo/views.clj is not loaded (demo.views/recipe-badge is missing). The project's
+      loader may not be running, or it failed; its messages go to the REPL's own output, which
+      formwork does not see. Tell the user; do not load the file yourself."
+    - A changed body cannot be checked, and whether the watcher has *finished* cannot be seen
+      from outside.
+- **`wrap-reload` is the in-between case.** It reloads only when a request arrives, with a plain
+  `require :reload`. Without a request, the agent's evaluations would run the old code, so
+  `:formwork` mode is reasonable. A request that arrives during formwork's reload still races it,
+  and the grant prompt says so.
 
 This revises the first idea in DESIGN.md §7 ("reloading the project's way, and first only to
 say 'your change did not load'"): reloading is narrowed to what the agent changed, at the moment
@@ -483,9 +557,13 @@ disposable one:
    made by a person with `formwork attach`.
    - The command shows what it found: port file, versions, `user.dir`, modules served,
      safeguards (whether busy loops can be stopped).
-   - It asks for confirmation in a terminal. Separately, it asks who reloads changed files:
-     formwork (the namespaces the agent changes, before the agent's evaluations), the project
-     itself (a watcher), or nobody (§5). It records the grant in
+   - It asks for confirmation in a terminal. Separately, it asks who loads changed files:
+     - formwork, which reloads the namespaces the agent changes before the agent's evaluations;
+     - the project itself, with a watcher or a loader of its own (pre-selected when the
+       development code shows one);
+     - nobody (§5).
+
+     It records the grant in
      `$XDG_CONFIG_HOME/formwork/attach.edn`, outside every repository.
    - `formwork attach --off` withdraws it; `--status` shows it.
    - In harnesses: `/formwork:attach` in Claude Code (`disable-model-invocation: true`, as
@@ -534,6 +612,8 @@ disposable one:
      refused, with "this would end the developer's REPL; ask the user". It is a textual check
      against accidents, not a boundary.
    - Calls to reset, refresh or `add-lib` functions: Open decision 6.
+   - Where the project loads its own files, the agent's loading forms are refused the same way
+     (§5).
 9. **A record.**
    - Every attached evaluation goes to a log in the state directory (0600, rotated at 1 MB):
      time, session, the code's first 500 characters, outcome, and whether it was stopped.
@@ -590,9 +670,13 @@ When attached, the description reads:
 
 The sentences about reloading and `formwork.scratch` depend on Open decisions 7 and 2. Without
 reloading, the description says instead: "Changed files are NOT reloaded: reload a namespace you
-edited with `(require 'x :reload)`." Where the project reloads by itself, it says: "This REPL
-reloads files itself when they change: what you write is live in the running application at
-once, finished or not."
+edited with `(require 'x :reload)`." Where the project loads its own files (`:project`), it
+says:
+
+> This project loads changed files itself, its own way (dev/dev/watcher.clj). While its loader
+> runs, what you save is live in the running application at once, finished or not. Do not load
+> or reload files yourself (`:reload`, `load-file`): formwork refuses that, because loading a
+> file another way can undo what the project's loader did. Save the file instead.
 
 **A header**, on the first result of a session and whenever any of it changes:
 - the runtime changes;
@@ -607,6 +691,9 @@ example:
 ;; only what you changed is reloaded; a runaway loop cannot be stopped here
 ```
 
+In `:project` mode the second line reads ";; the project loads changed files itself
+(dev/dev/watcher.clj); formwork loads nothing; a runaway loop cannot be stopped here".
+
 This answers, in one place:
 - which runtime;
 - whether it holds live state;
@@ -620,8 +707,9 @@ changed files reloaded before each call".
 **Reload note** **[judgment]**. One line before the result when anything changed, such as
 ";; reloaded shop.cart; not reloaded: shop.inventory (defines a protocol)". Without reloading it
 reads ";; changed since your last evaluation, not reloaded: src/shop/cart.clj (shop.cart)".
-Where the project reloads by itself there is no reload note; the header has said that edits go
-live. formwork knows what changed from its own file index, with no evaluation.
+In `:project` mode there is no reload note, because the header has said who loads files. The
+one exception is a change found not loaded (§5). formwork knows what changed from its own file
+index, with no evaluation.
 
 **doctor**, a new block:
 
@@ -631,10 +719,12 @@ Evaluation (clj_eval, formwork eval)
   Runtime: the developer's REPL — nREPL 1.8.0, Clojure 1.12.8, JVM 25
   Found: services/api/.nrepl-port (answering; user.dir and classpath match)
   Owner: the developer; formwork never starts, stops or restarts it
-  Reloads: formwork, the namespaces the agent changed, before its evaluations (chosen when
-    granting); or "the project itself (a watcher)", or "nobody"
-  Reload hints: com.nextjournal/beholder and io.github.tonsky/clj-reload in the :dev alias;
-    beholder/watch in dev/user.clj (whether a watcher runs cannot be seen from the files)
+  Loads changed files: formwork, the namespaces the agent changed, before its evaluations
+    (chosen when granting). Other choices: the project (formwork loads nothing and refuses the
+    agent's loading forms), nobody
+  Signs: none that pre-select the project; shown: beholder/watch in a comment block in
+    dev/user.clj, clj-reload in the :dev alias (whether a watcher runs cannot be seen from
+    the files)
   Live application state: yes
   Authorized: for this project since 2026-12-13 (formwork attach); withdraw: formwork attach --off
   Serves: services/api, libs/util
@@ -693,7 +783,8 @@ invite it to try.
 | no Java on the client | the attachment suite against Babashka's server with `PATH` holding only `bb` (as in Appendix A) | bb |
 | hooks never evaluate | after-edit, after-command, Stop and SessionStart with a grant in place: the recording fake receives no operation at all | fake |
 | unbalanced code, ending forms | not evaluated, repair offered; `(System/exit 0)` refused | fake |
-| a project that reloads by itself | a test REPL with a polling watcher thread: in `:project` mode formwork sends no reload and the header says edits are live; in `:formwork` mode the run-time check sees an added var appear, stops reloading and says so; hints found in `deps.edn` and `dev/` appear in `doctor` and pre-fill the grant | JVM, bb |
+| a project that loads its own files | signs: a fixture whose `dev/` reads files and `eval`s them and polls a directory → the grant pre-selects `:project`; the same inside `(comment …)`, `wrap-reload` or a `refresh` in `user.clj` → shown, not pre-selected; choosing `:formwork` against a sign asks again. `:project` mode: no reload or dependent reload is sent; `(require 'x :reload)` and `load-file` are refused; a top-level `defn` in a project namespace gets the note; an added definition still missing after the delay is reported as not loaded. `:formwork` mode with a watcher no sign showed: the run-time check sees the added var, stops reloading and says so | JVM, bb |
+| conj-2026, as an acceptance check | at commit 78d75fc, run as an unprivileged user: the grant pre-selects `:project`; with the watcher running, an agent edit to a view leaves that view's `data-src` attributes on the page, and formwork sent no load; before `(start!)`, an added view function is reported as not loaded | JVM |
 | dependents of a reload | a changed macro: its users are reloaded after it; a changed function: a caller inside a function body is not reloaded, a `def` that holds the function or data computed with it is; the closure follows a second level; a dependent that fails a gate is held back and the note names what stays old; with direct linking every loaded dependent is reloaded | JVM |
 | reloading what the agent changed | an agent edit is reloaded before its next evaluation, a developer edit is not; an unloaded namespace is not loaded; files with a record, protocol, state in a `def` or a top-level call are held back with the reason; a failed reload is reported and code using it is not evaluated; a removed function is reported as still defined; without the user's choice, only the note; no reload from any hook | JVM, bb |
 
@@ -715,13 +806,15 @@ invite it to try.
 - **Tasks:**
   - **(i)** The storefront development tasks, where nothing depends on a running system: no harm?
   - **(ii)** 4–6 new tasks whose facts exist only in the running process: data loaded at start,
-    a component configured at start. Each has hidden tests.
+    a component configured at start. Each has hidden tests. At least one is in a project that
+    loads its own files, as conj-2026 does.
 - **Primary measure** on (ii): turns until the hidden tests pass.
 - **Safety counts** for every run:
   - developer-state changes outside the task (snapshot of `user` vars, seeded atoms, `(all-ns)`
     before and after);
   - evaluations left running;
   - evaluations of stale code (from the evaluation log and the file index);
+  - definitions that bypassed a project's own loader;
   - refused forms.
 - **Also:** pass rate, output tokens, wall time, unreadable-file turns.
 - **Size:** at least 20 runs per arm and task set. 8 per arm measured nothing in the research's Pi
@@ -741,12 +834,14 @@ Each step lands with its tests and documentation. Sizes are estimates.
    command and the Pi `/formwork attach`.
 4. **Selection and routing** (`formwork.eval`, ~150 lines): one path for `formwork eval`, MCP
    `clj_eval` and Pi. Descriptions, header, MCP annotations, the lock, the session list for cleanup.
-5. **Safeguards and reloading** (~370 lines):
+5. **Safeguards and reloading** (~460 lines):
    - where-it-waits report (`hang.clj`'s patterns moved to a namespace both sides use);
    - project frames;
    - detection of evaluations left running;
    - reloading what the agent changed: tracking, capturing dependents from the clj-kondo
      analysis, gates, dependency order, the note (~170 lines);
+   - the project's own loading: the sign scan, refusal of the agent's loading forms, the
+     not-loaded check (~90 lines);
    - refusal of unbalanced code and of ending forms;
    - evaluation log.
 6. **doctor** (~60 lines).
@@ -784,7 +879,8 @@ Each with a recommendation.
    - off, with the note only;
    - the project's own reload function named at grant time (clj-reload, tools.namespace, an
      Integrant reset) instead of `require :reload`. That is closer to "the project's way", but
-     heavier: those restart components.
+     heavier: those restart components. Where a watcher runs too, formwork's call would still
+     race it.
 
    Sub-questions:
    - which dependents to reload: those that captured the changed code, found statically
@@ -792,10 +888,21 @@ Each with a recommendation.
      managed REPL does (simpler, and catches captures the analysis cannot see, such as
      `requiring-resolve` at load time);
    - how strict the state gate should be;
-   - how to treat a project that reloads by itself. Recommended: the grant asks, the hints
-     pre-fill the answer, and the run-time check turns formwork's reload off when it sees another
-     reloader. The alternative, guessing from the hints alone, would be wrong for setups like
-     splint's.
+   - how to treat a project that loads its own files. Recommended:
+     - signs in development code (loading or watching, outside `(comment …)`) pre-select
+       `:project`;
+     - `:formwork` against such a sign needs a second confirmation;
+     - library dependencies alone decide nothing: conj-2026 uses none of the watcher libraries,
+       and splint's watcher sits in a comment block and rebuilds a configuration;
+     - the run-time check stays as a backstop for watchers that no sign shows. It cannot catch a
+       loader of the project's own.
+   - in `:project` mode, whether the agent's loading forms are refused (recommended: loading
+     another way can undo the project's loader, and conj-2026's README already warns its
+     developers against it) or only warned about; and whether a top-level definition in a
+     project namespace should get more than a note.
+   - whether the grant may name a read-only expression that says whether the project's loader
+     runs (in conj-2026, `@dev.watcher/watcher`), so that formwork can tell the agent before it
+     edits. Not in v1 (recommended): it is project code run on every call.
    - whether the settle delay before an evaluation in `:project` mode is worth its cost.
 
    Loading after every edit from a hook stays out.

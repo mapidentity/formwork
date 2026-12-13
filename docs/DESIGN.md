@@ -429,4 +429,6 @@ model.
   dependents that captured it (macros, load-time values), with a plain `require :reload` before
   the agent's own evaluations. Files whose reload would disturb the
   running system are held back, the user consents when granting access, and hooks never reload.
-  Where the project reloads by itself (a file watcher), formwork does not reload at all.
+  Where the project loads its own files (a watcher, or a loader of its own such as a reader
+  that keeps source positions), formwork does not reload at all and refuses the agent's own
+  loading forms.
