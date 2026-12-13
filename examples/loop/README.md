@@ -4,6 +4,30 @@ Examples, not part of formwork, for [conj-2026](#conj-2026) and
 [parens-to-production](#parens-to-production). Each is a small dev-only change to the project's
 own watcher and inspector; neither is proposed upstream.
 
+## Prerequisites, and what was substituted
+
+| needed for | what | in the runs of 2026-12-13 |
+|---|---|---|
+| both projects | a JDK and the Clojure CLI; the `:dev` alias of each project | Java 25, Clojure CLI 1.12.8.1686 |
+| both projects | formwork installed for the agent: the Claude Code plugin, the Pi package, or Qwen Code with formwork's hooks; same user and state directory as the application | 0.4.0 candidate, from a local package copy |
+| parens-to-production | libvips's command-line tools (`apt install libvips-tools`); Datomic's peer library from Maven (in-memory database, seeded by the `:dev` alias) | installed |
+| parens-to-production | the Tailwind CLI (`tailwindcss --watch`, started by the project) | **substituted**: a stand-in on the PATH that keeps running and writes nothing; styles came from the committed stylesheet. Tailwind itself was not exercised |
+| the scripted runs (`demo.mjs`, `demo-p2p.mjs`) | Node 22 or later, Playwright and its headless Chromium shell | Node 22.24.0, Playwright with `chromium-headless-shell` |
+| real agents | a model for each agent | the local Qwen model, through Claude Code and Pi |
+
+Nothing listed as substituted was validated by these runs.
+
+## The library dependency
+
+The patches add formwork-report to the project's `:dev` alias as `{:local/root
+"../formwork/report"}`: a formwork checkout next to the project, which is how the runs were
+made and what you have when you apply the patches from a checkout. To use the released library
+instead, replace that coordinate with the git dependency of a formwork release
+([report/README.md](../../report/README.md#add-it-for-development-only)); to keep using a
+checkout of the library over a released one, add an alias with `:override-deps` as shown there.
+Either way the library is in the `:dev` alias only: the application's production classpath does
+not change.
+
 ## conj-2026
 
 An example, not part of formwork: three report calls in a project's own watcher and one new
@@ -101,9 +125,8 @@ overlay (`src/myapp/web/inspector.js`) whose click opens the source in the edito
 | `dev/dev_reload.clj` | a `"point"` message: the path confined by the relay's `resolve-source-file`, as for `"open"`; with more than one agent session a `"choose-session"` answer, else `report/pointed!` |
 | `src/myapp/web/inspector.js` | in inspect mode Shift+click points instead of opening; a chooser of agent sessions |
 
-The project starts only where libvips's tools are installed (`apt install libvips-tools`) and
-starts `tailwindcss --watch`; without the Tailwind CLI the run below used a stand-in that does
-nothing (styles then come from the committed stylesheet).
+It needs libvips's tools and starts the Tailwind CLI (see the prerequisites above; the runs used
+a stand-in for Tailwind).
 
 ```sh
 git clone https://github.com/mapidentity/parens-to-production && cd parens-to-production
