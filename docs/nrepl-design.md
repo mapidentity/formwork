@@ -42,8 +42,9 @@ the evidence for reloading came from the worker, the reasons against it from the
   to the edit that caused it, and its Stop hook keeps the agent working while a load it caused
   fails. This needs no REPL connection, so it can ship first (§5).
 - **The developer points.** The same dependency lets the developer send the agent a place in
-  the code or a value from the running application: from the project's inspector (conj-2026's
-  maps a clicked element to `file:line:col`) or from their REPL. It is attached to the developer's
+  the code or a value from the running application: from the project's inspector or from their
+  REPL. conj-2026's inspector maps a clicked element to `file:line:col`; parens-to-production's,
+  on ClojureStorm, to the call and the database query behind it. It is attached to the developer's
   next message; nothing wakes the agent (§5).
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
@@ -390,6 +391,21 @@ does harm **[read]**:
   `requiring-resolve` takes the load lock (`clojure.lang.RT/REQUIRE_LOCK`, checked in Clojure
   1.12.8) **[read]**.
 
+`mapidentity/parens-to-production`, a book together with the application it builds (commit
+409213d), has the same kind of loader, and an agent already attached to the developer's REPL
+**[read]**:
+- **Its watcher** (`dev/hot_reload.clj`, a Java NIO `WatchService` on `src/` and `static/`)
+  loads a changed view through the inspector's tools.reader loader and any other file with
+  `load-file`. It loads that file only, not its dependents. A failed load warns the developer's
+  browser (`notify-reload-error!`).
+- **Its `.mcp.json` starts clojure-mcp on the developer's nREPL port** (7888). clojure-mcp
+  evaluates in `user` and tells the agent to reload with `:reload` (§2). An agent that does so
+  with `myapp.web.views` loads it with Clojure's reader. The project's loader falls back to that
+  only when its own fails, "losing its tags + index", and logs a warning. The inspector then
+  loses that namespace's element tags until the file is saved again **[judgment]**. None of the
+  project's AGENTS.md files mention reloading. The inspector depends on the agent not following
+  its tool's advice.
+
 Finding out from outside how a project loads is brittle. conj-2026 uses none of the watcher
 libraries, and its loader is ordinary code. splint depends on beholder and clj-reload, but starts
 its watcher from a `(comment …)` block, and that watcher rebuilds a configuration, not code
@@ -423,7 +439,14 @@ it; a small development dependency lets it say so.
 
   In conj-2026 this is three lines: `watching!` in `start-watcher!`, and `loaded!` and `failed!`
   in the `try` and `catch` of `load-one!`. Ready-made calls for common setups can follow
-  (Open decision 16).
+  (Open decision 16). In parens-to-production it is three lines too: `watching!` in
+  `start-file-watcher`, `loaded!` after the load in `load-changed-file`, and `failed!` in its
+  `catch`, next to the call that already warns the developer's browser.
+
+  `loaded!` takes an optional note, for a load that worked but lost something. In
+  parens-to-production, a view form the tagging cannot evaluate is loaded plain, without its
+  source tags, with a warning in the log **[read]**; the agent whose edit caused that should hear
+  of it.
 - **The report is a file, not a port.** One EDN map per line is appended in formwork's state
   directory for the project, by the rule of `formwork.state`:
   - `$FORMWORK_STATE_DIR`, else `$XDG_CACHE_HOME/formwork`, else `~/.cache/formwork`;
@@ -493,10 +516,18 @@ application often knows exactly where that code is.
     `dev/dev/editor.clj` confines the path to `src/` and hands the location to the editor over
     the project's dev socket **[read, at 78d75fc]**. Sending it to the agent instead would be a
     second gesture there and one call; the project adds it, not formwork.
-  - A more advanced version of conj-2026 uses ClojureStorm, the instrumenting compiler behind
-    FlowStorm, to inspect the whole page, not only Hiccup literals (reported during this review;
-    not read here). There a pointer can carry the code behind any part of the page and the values
-    that made it, which makes the bounds below matter more.
+  - parens-to-production (above) adds a construction view on ClojureStorm, the instrumenting
+    compiler behind FlowStorm, under a `:storm` alias for development only **[read, at
+    409213d]**. Each page render is recorded. An Alt+click on an element resolves it to:
+    - that instance's call (the third of eight `recipe-card` calls, not all eight);
+    - its path from the handler;
+    - the Datomic reads whose results held its entity, with the query and its basis-t;
+    - the entity id.
+
+    The result is served as JSON from `/dev/__flow`. That is a pointer at its richest: the
+    developer clicks the wrong card, and the agent gets the code path, the query and the entity
+    to look up. Sending it would take a button on the overlay's card and a development route
+    that calls `pointed!`. The project adds both; the bounds below matter more here.
   - The developer's own REPL, for a value.
 - **Two more calls in the same library**, writing lines of a second kind to the same file:
 
@@ -525,14 +556,23 @@ application often knows exactly where that code is.
     stay the developer's.
   - **Nothing is pushed into the developer's tools.** The agent's values wait in its namespace
     for the developer to look at. It does not `tap>` them: that would also run the tap functions
-    the project installed (Portal and the like).
+    the project installed (Portal and the like). Requests the agent sends to the developer's
+    running application act on it too (below).
   - **What reaches the agent reaches the model's provider.** A value the developer sends is
     their choice. The application's own errors, a later use (Open decision 16), would need
     opt-in and bounds, because they can carry request data and tokens.
-- **Where ClojureStorm records everything that runs**, the agent's evaluations in the
-  developer's process may be recorded too, and appear in the developer's FlowStorm next to their
-  own. That is to be checked against the advanced conj-2026 before attaching to such a REPL
-  **[hypothesis]**.
+- **ClojureStorm and the agent**, in parens-to-production **[read, at 409213d]**:
+  - **Recording is on only while a page renders.** `trace/setup!` starts with it off, so that
+    "REPL evals, and idle time accrete nothing". The agent's evaluations are not recorded, except
+    perhaps one that runs `myapp.*` code while a page renders (not checked in FlowStorm)
+    **[hypothesis]**.
+  - **The agent's page requests are recorded, and they evict.** The tracer keeps one page visit
+    and clears it on a full navigation; a client without `Sec-Fetch-Mode`, such as curl, counts
+    as one. An agent that checks its change by fetching a page from the developer's server
+    replaces what the developer's overlay shows. formwork does not see those requests. The
+    project can route or mark them; its end-to-end server (port 9876) is a separate process.
+  - **The heap is capped.** The `:storm` alias sets 2 GB on purpose, so that a leak fails fast.
+    The agent's evaluations share that heap, and bounded printing does not bound memory (§7).
 - **What it should save:** the agent's search for the code behind a problem the developer
   describes. §9 proposes how to measure that.
 
@@ -674,7 +714,10 @@ developer's running process, with its data and connections — the user, per pro
 
 **Not promised:**
 - that an evaluation ends;
-- that the application's state is as before.
+- that the application's state is as before;
+- that memory stays bounded. Printing is bounded, not what an evaluation allocates. An
+  `OutOfMemoryError` is thrown in whichever thread allocates next, the developer's server
+  included. parens-to-production caps the heap of its ClojureStorm setup at 2 GB **[read]**.
 
 The timeout text never tells the agent to restart anything. It says: "The evaluation did not stop
 when interrupted and is still running in the developer's REPL (one CPU core). formwork does not
@@ -811,6 +854,7 @@ invite it to try.
 | delivering reports | a live watching process and an edit: the hook waits, and a failure appears next to the edit with dependents that failed in the same load; a success as one line; a report later than the wait at the next hook; no live process (dead pid, none reported): no wait; a report on a file the agent did not change: not shown; Stop with a failed load of an agent-changed file: blocks once, not while `stop_hook_active`; the same through Pi | fake |
 | pointing | `pointed!` and `show!` append bounded lines, the file is mode 0600; a pointer arrives with the next prompt (Claude Code `UserPromptSubmit`, Pi), not after an edit or at Stop; it goes to one session, once; more than 5 waiting: the latest 5 and a count; a huge or infinite value is cut and marked | JVM, bb |
 | conj-2026, as an acceptance check | at commit 78d75fc plus the three report calls, run as an unprivileged user: an agent edit with a misspelt symbol in a view gets the loader's failure with line and column next to the edit; the fix gets "loaded by the project"; the view keeps its `data-src` attributes on the page; formwork sent no load; the agent's `(require 'demo.views :reload)` is refused; with one more call in `handle-open!`, a click on an element arrives as its `file:line:col` with the next prompt and not before | JVM |
+| parens-to-production, a second acceptance check | at commit 409213d with the three report calls in `dev/hot_reload.clj`, under `:dev:storm`, run as an unprivileged user (Datomic in memory): a misspelt symbol in a view gets the failure next to the edit, and the developer's browser still gets its own warning; the fix gets "loaded by the project"; elements keep `data-myapp-src`; the agent's `(require 'myapp.web.views :reload)` is refused; an agent evaluation leaves the recorded visit as it was; a flow result sent as a pointer arrives with the next prompt, bounded | JVM |
 
 **A real-model experiment** (proposed; not to be run without a decision, like the research's):
 - **Question:** does evaluating in the developer's REPL help an agent, and what does it cost in
@@ -831,7 +875,7 @@ invite it to try.
   - **(i)** The storefront development tasks, where nothing depends on a running system: no harm?
   - **(ii)** 4–6 new tasks whose facts exist only in the running process: data loaded at start,
     a component configured at start. Each has hidden tests. At least one is in a project that
-    loads its own files, as conj-2026 does.
+    loads its own files, as conj-2026 and parens-to-production do.
 - **Primary measure** on (ii): turns until the hidden tests pass.
 - **Safety counts** for every run:
   - developer-state changes outside the task (snapshot of `user` vars, seeded atoms, `(all-ns)`
@@ -841,9 +885,10 @@ invite it to try.
   - refused forms.
 - **Also:** pass rate, output tokens, wall time, unreadable-file turns.
 - **Pointing**, separately: tasks phrased as a developer sees the problem on the page ("the badge
-  shows the wrong count"), in conj-2026 and one other server-rendered project, each given with
-  and without the pointer the inspector would send. Measure: turns until the agent's first edit
-  at the right place, and pass rate.
+  shows the wrong count"), in conj-2026 and parens-to-production. Each is given three ways:
+  without a pointer, with the location the inspector would send, and (in parens-to-production)
+  with the flow result. Measure: turns until the agent's first edit at the right place, and pass
+  rate.
 - **Size:** at least 20 runs per arm and task set. 8 per arm measured nothing in the research's Pi
   comparison. The stopping rule is fixed before the first run.
 
@@ -906,8 +951,9 @@ Each with a recommendation.
 7. **Loading changed files** (§5). formwork never loads; the project's tools do. The agent's
    setting `:reload` is `:none` by default, or `:agent`. Sub-questions:
    - whether `:none` *refuses* the agent's loading forms and definitions outside its own
-     namespace (recommended: a project like conj-2026 is then safe with no setting) or only
-     notes them;
+     namespace (recommended: a project like conj-2026 is then safe with no setting, and
+     parens-to-production's inspector no longer depends on the agent ignoring clojure-mcp's
+     advice) or only notes them;
    - whether `:agent` is needed at all, once load reports exist.
 8. **ClojureScript REPLs** (shadow-cljs: `.shadow-cljs/nrepl.port`, then switching to a build's
    runtime). Out of v1; reported by `doctor`.
@@ -941,6 +987,8 @@ Each with a recommendation.
       clearest test of the loop with the developer in it), or later.
     - **Where a pointer goes** when several agent sessions are open in the project: to the one
       the developer writes to next (recommended), or to all of them.
+    - **What a pointer carries.** A location plus whatever map the project adds, bounded
+      (recommended: parens-to-production's flow result fits as it is), or a fixed schema.
 17. **Workers inside the flow.** An agent the developer works with may hand a task to a worker,
     such as a local model. The worker works in its own environment (a worktree, its own managed
     REPL) and returns a change (recommended: it is then optimized as a worker, and the developer's
