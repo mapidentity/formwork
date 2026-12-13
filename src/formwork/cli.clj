@@ -436,7 +436,9 @@ Common options: --project DIR (default: nearest project root above the current d
     (if (:seen opts)
       (do (remember-seen-run! root (slurp *in*) (:command opts))
           {:status :ok})
-      (let [mods (if (:project opts) [root] (project/modules root))
+      ;; --project names one project; the hooks pass the session's root, whose modules are
+      ;; all verified (a monorepo root has no tests of its own)
+      (let [mods (if (and (:project opts) (not (:modules opts))) [root] (project/modules root))
             all (vec (for [m mods] (assoc (verify-module m (assoc opts :report-root root)) :module m)))
             ran (filterv #(not= :skipped (:status %)) all)
             label (fn [{:keys [module text]}]
@@ -873,7 +875,7 @@ Common options: --project DIR (default: nearest project root above the current d
         budget (:batch-budget opts)
         verify! (fn [between-calls?]
                   (when-not (= "off" @mode)
-                    (verify-cmd nil (cond-> opts (and between-calls? budget) (assoc :budget budget)))))
+                    (verify-cmd nil (cond-> (assoc opts :modules true) (and between-calls? budget) (assoc :budget budget)))))
         context (fn [& texts]
                   (when-let [texts (seq (filter seq texts))]
                     {:hookSpecificOutput {:hookEventName event-name

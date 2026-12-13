@@ -327,6 +327,32 @@
         (is (str/includes? (:reason json) "app/src/app/core.clj does not read as Clojure")))
       (is (= "" (:out (hook repo {:hook_event_name "Stop" :stop_hook_active true})))))))
 
+(deftest monorepo-root-verifies-its-modules
+  ;; found in a real Claude Code session at a monorepo root: the hooks verified only the root,
+  ;; which has no tests, so automatic verification never ran
+  (let [repo (project! "monoverify" {"app/deps.edn" "{:paths [\"src\"]}\n"
+                                     "app/src/app/core.clj" "(ns app.core)\n"
+                                     "lib/bb.edn" "{:paths [\"src\"]\n :tasks {test {:extra-paths [\"test\"]\n               :task (do (require 'lib.util-test) (let [{:keys [fail error]} (clojure.test/run-tests 'lib.util-test)] (System/exit (if (pos? (+ fail error)) 1 0))))}}}\n"
+                                     "lib/src/lib/util.clj" "(ns lib.util)\n\n(defn twice [x]\n  (* 2 x))\n"
+                                     "lib/test/lib/util_test.clj" "(ns lib.util-test\n  (:require [clojure.test :refer [deftest is]]\n            [lib.util :as u]))\n\n(deftest twice-test\n  (is (= 4 (u/twice 2))))\n"})
+        verify-on {:extra {"FORMWORK_VERIFY" "batch"}}
+        util (str (fs/path repo "lib/src/lib/util.clj"))]
+    (fs/create-dirs (fs/path repo ".git"))
+    (hook repo {:hook_event_name "SessionStart"} verify-on)
+    (spit util "(ns lib.util)\n\n(defn twice [x]\n  (* 3 x))\n")
+    (hook repo {:hook_event_name "PostToolUse" :tool_name "Edit" :tool_input {:file_path util}} verify-on)
+    (testing "after the batch: the changed module's tests, named from the root"
+      (let [out (str (get-in (hook repo {:hook_event_name "PostToolBatch"} verify-on)
+                             [:json :hookSpecificOutput :additionalContext]))]
+        (is (str/includes? out "[lib] Tests were run automatically") out)
+        (is (str/includes? out "twice-test"))))
+    (testing "at Stop: kept working while they fail"
+      (spit util "(ns lib.util)\n\n(defn twice [x]\n  (* 3 x 1))\n")
+      (let [{:keys [json]} (hook repo {:hook_event_name "Stop"} verify-on)]
+        (is (= "block" (:decision json)))))
+    (testing "`formwork verify --project` still means that one project"
+      (is (= "" (:out (fw (str (fs/path repo "app")) ["verify" "--project" (str (fs/path repo "app"))] verify-on)))))))
+
 (deftest monorepo-root-with-a-project-file
   (let [repo (project! "monodeps" {"deps.edn" "{:deps {app/app {:local/root \"app\"}}}\n"
                                    "app/deps.edn" "{:paths [\"src\"]}\n"
