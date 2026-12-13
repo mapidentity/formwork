@@ -26,6 +26,10 @@ later on Java 11 or later, and for Babashka.
                      :deps/root "report"}}}}
 ```
 
+Version 0.1.0, versioned apart from formwork. It is prepared for Clojars as
+`io.github.mapidentity/formwork-report` but **not published yet** ([PUBLISHING.md](PUBLISHING.md));
+until it is, use the git dependency above or a local copy.
+
 Leiningen, or no git dependencies: copy `src/formwork/report.clj` into your development source
 directory. Nothing in production needs it, and nothing in your application should require it:
 call it from `dev/` code only.
@@ -177,7 +181,47 @@ agent's change loaded:
 directory), at most 512 KB per process. The agent's hooks must see the same environment
 variables as your application; they do when neither sets them.
 
-## Tests
+## API
 
-`bb test:report` in the formwork repository runs `test/formwork/report_test.clj` in Babashka
-and, when the Clojure CLI is installed, on the JVM.
+Everything is in `formwork.report`. Every function returns quickly, never throws into your code
+(except `load!` and `check!` rethrowing your own exception) and does nothing with
+`FORMWORK_REPORT=off`.
+
+| function | what it reports | returns |
+|---|---|---|
+| `(watching! {:loader "…" :paths ["src"] :root dir})` | that this process loads files under these paths when they change (formwork then waits for its report after an edit) | nil |
+| `(load! path f)`, `(load! path {:ns … :note …} f)` | calls `f`, your load of the file; then the file's content hash (when it held the same text before and after), the outcome, the error's message and position, the compiler's warnings | what `f` returns; rethrows what it throws |
+| `(loaded! path {:content text})`, `(failed! path ex {:content text})` | the same, for a loader that reports after the fact and knows the text it read (`:content`, or `:hash`) | nil |
+| `(batch f)` | groups the loads inside `f` as one reload (formwork names the other failures of the same reload) | what `f` returns |
+| `(check! name f)` | a check that ran in this process (`f` returns `{:passed? … :summary …}`) | what `f` returns; rethrows |
+| `(pointed! address)`, `(pointed! address {:via "inspector" :to {:session id} :ttl-s 600})` | the developer points at a place: facets `:file` `{:path :line :col}`, `:var`, `:ns` | the event id, or nil |
+| `(show! value)`, `(show! value {:label … :address … :to … :ttl-s …})` | a value the developer shares, printed with limits | the event id, or nil |
+| `(sessions)`, `(sessions {:all? true})` | nothing: reads the agent sessions working on this project, most recent first (`:session :harness :label :active-at`) | a vector |
+| `(status)` | nothing: where it writes, how many reports it wrote and dropped, the last problem | a map |
+| `(content-hash text-or-bytes)` | nothing: the protocol's hash, `"sha256:…"` | a string |
+| `version` | | `"0.1.0"` |
+
+## Compatibility
+
+- **Clojure 1.10 or later on Java 11 or later, and Babashka** (tested: Clojure 1.12.4 on Java 25,
+  Babashka 1.13.231). No dependencies. Linux and macOS; without POSIX file permissions (Windows)
+  it writes nothing.
+- **Loop protocol version 1** ([loop-protocol.md](../docs/loop-protocol.md)). Library and
+  formwork are versioned apart; the protocol version is in every line. formwork reads version 1
+  and skips lines of versions it does not know; a library that writes a new version needs a
+  formwork that reads it.
+- **Independent of formwork, adapters and nREPL.** Without formwork it only writes files nobody
+  reads; it starts no thread and opens no port.
+
+## Examples in real projects
+
+Local patches, not proposed upstream, with scripted runs: conj-2026 (a file watcher and an
+inspector, with a session chooser) and parens-to-production (a NIO watcher with a tools.reader
+load for views, a dev WebSocket relay): [examples/loop](../examples/loop/README.md).
+
+## Tests and the jar
+
+`bb test:report` in the formwork repository runs `report/test` in Babashka and, when the Clojure
+CLI is installed, on the JVM. `bb report:jar` builds the jar and pom reproducibly;
+`bb report:check-jar` builds twice, compares, and runs the same tests against the jar as a
+Maven dependency.
