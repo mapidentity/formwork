@@ -4,7 +4,10 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## Unreleased
+## 0.3.0 — 2026-12-13
+
+A maintenance and integration release, from a field report on a production code base
+([docs/DESIGN.md](docs/DESIGN.md) §7). No configuration changes are needed.
 
 ### Added
 
@@ -15,7 +18,9 @@ configuration keys and behaviour, and says so here under **Breaking**.
   module's findings from before the session are no longer reported as new. Each file is checked
   with its own module's configuration and clj-kondo cache, also after a shell command (the
   root's configuration was applied before). `formwork doctor` says `Status: active (monorepo
-  root)`, and `formwork config --json` lists the `modules`.
+  root)`, and `formwork config --json` lists the `modules`. With automatic verification, the
+  tests of each module with changes run, each with its own command, and are named from the root
+  (`[lib] Tests were run …`).
 - **Changes by other tools.** Claude Code and Qwen Code settings match tools of MCP servers
   (`mcp__.*`); formwork checks what changed on disk after them, as after a shell command. Pi runs
   the same check after every tool that is not known to only read (`read`, `grep`, `find`, `ls`),
@@ -44,6 +49,33 @@ configuration keys and behaviour, and says so here under **Breaking**.
   an argument after a list head, and a binding value on the line after a destructuring map,
   further than the indentation rule allows. In a zprint project without the zprint library,
   nesting notes are off until `formwork setup` fetches it.
+
+### Changed for existing users
+
+Nothing needs to be done, except where Qwen Code settings were copied by hand.
+- **Sessions at a monorepo root** are taken on where formwork did nothing before: the session
+  start analyses each module (in the background above 300 files), and shell commands are
+  followed by a check of what changed.
+- **Pi** checks what changed on disk after every tool not known to only read: with nothing
+  changed, about 90 ms on a 500-file project. Formatting at the finish (`{:format {:auto
+  :finish}}`) moved from `agent_end` to `agent_before_settle`.
+- **Qwen Code settings copied from `adapters/qwen-code/` before 0.3.0** do not match MCP tools.
+  Copy the new `matcher` lines to have their changes checked. The Claude Code plugin and the Pi
+  package update by themselves.
+- **Overhead** (`test/perf/overhead.clj`, two runs each against 0.2.0 on one machine): an edit
+  check takes about 10–15 ms more (the repair is checked against the text before the change),
+  a large project's warm session start about 45 ms more (each module analysed into its own
+  cache); shell commands, verification and doctor are unchanged within the noise.
+
+### Known limitations
+
+- **Tested with one local model**, in Claude Code 2.1.346, Qwen Code 0.29.9 and Pi 1.9.1, one
+  run per harness and scenario ([docs/DESIGN.md](docs/DESIGN.md) §7). Stop and its Pi
+  counterpart keeping an agent working, the refused repair and the text before an edit are
+  covered by the tests, not by those runs.
+- **Monorepo roots** are recognised inside a git repository with 1 to 20 projects at most four
+  levels below; nested repositories are not looked into.
+- **Platforms** as in 0.2.0: Linux, and the tests on macOS.
 
 ## 0.2.0 — 2026-12-12
 

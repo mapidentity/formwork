@@ -49,7 +49,7 @@ Formwork:
   Execution safeguards: enabled (deadline, bounded printing)
   Agent tools: none
 
-Installation: formwork 0.2.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
+Installation: formwork 0.3.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
   `formwork` on the PATH: none
 
 Status: ready

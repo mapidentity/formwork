@@ -1,6 +1,6 @@
 # formwork: design of the project-first architecture
 
-Status: implemented (2026-12-11); released as 0.2.0 (2026-12-12, §6). This file records
+Status: implemented (2026-12-11); released as 0.2.0 (2026-12-12, §6) and 0.3.0 (2026-12-13, §7). This file records
 the audits, the plans, and every decision with its reason. Paths such as `report/REPORT.md`,
 `bench/…` and `formwork/test/harness/…` are in the research repository,
 [formwork-research](https://github.com/mapidentity/formwork-research). Claims are marked: **[measured]** (in the research report, `report/REPORT.md`),
