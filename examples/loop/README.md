@@ -1,4 +1,10 @@
-# The live loop, end to end: a local patch for conj-2026
+# The live loop, end to end: local patches for two projects
+
+Examples, not part of formwork, for [conj-2026](#conj-2026) and
+[parens-to-production](#parens-to-production). Each is a small dev-only change to the project's
+own watcher and inspector; neither is proposed upstream.
+
+## conj-2026
 
 An example, not part of formwork: three report calls in a project's own watcher and one new
 message type in its inspector, so that an AI coding agent hears whether its edits loaded, and
@@ -78,3 +84,48 @@ and Qwen Code with a local model, the pointer arrived with the prompt; the agent
 place it named; the next tool result said whether the watcher loaded that text. With a scripted
 model in Pi and Qwen Code, a failed load was reported next to the edit and sent back once at
 Stop, and the fix was reported loaded.
+
+## parens-to-production
+
+[parens-to-production](https://github.com/mapidentity/parens-to-production) (MIT) is a larger
+application (Datomic, http-kit, reitit, Tailwind) with its own hot reload (`dev/hot_reload.clj`:
+a NIO watcher, view namespaces loaded through tools.reader for element-level source positions,
+the rest through `load-file`), a dev WebSocket relay (`dev/dev_reload.clj`) and an inspector
+overlay (`src/myapp/web/inspector.js`) whose click opens the source in the editor.
+`parens-to-production.patch` is against commit 409213d:
+
+| File | Change |
+|---|---|
+| `deps.edn` | the `:dev` alias adds formwork-report (`:local/root "../formwork/report"`) |
+| `dev/hot_reload.clj` | `report/watching!` when the file watcher starts; `report/load!` around the project's own load of a changed file (the tools.reader path for views, `load-file` for the rest), so what is recorded is exactly what the project did |
+| `dev/dev_reload.clj` | a `"point"` message: the path confined by the relay's `resolve-source-file`, as for `"open"`; with more than one agent session a `"choose-session"` answer, else `report/pointed!` |
+| `src/myapp/web/inspector.js` | in inspect mode Shift+click points instead of opening; a chooser of agent sessions |
+
+The project starts only where libvips's tools are installed (`apt install libvips-tools`) and
+starts `tailwindcss --watch`; without the Tailwind CLI the run below used a stand-in that does
+nothing (styles then come from the committed stylesheet).
+
+```sh
+git clone https://github.com/mapidentity/parens-to-production && cd parens-to-production
+git checkout 409213d
+git apply ../formwork/examples/loop/parens-to-production.patch
+clojure -M:dev -e "(user/start!)" -e "@(promise)"      # http://localhost:3000
+```
+
+Alt+Shift+I turns the overlay on; Shift+click points. `demo-p2p.mjs` checks it with the
+application running (its state directory shared through `FORMWORK_STATE_DIR`): pointing with no
+agent, with a choice of two; an edit of a view namespace loaded through the project's tools.reader
+path and visible in the page; a failed load with the compiler's message, Stop, the fix; an edit
+of a namespace that is not a view; the developer's own edit after the agent's. The run of
+2026-12-13 passed all of them.
+
+## What these do not show
+
+- Real models were used once, on conj-2026 (Claude Code and Pi, both open, the developer
+  choosing Pi in the browser): only Pi got the pointer, made the change and was told it loaded;
+  Claude Code said it had been pointed at nothing and changed nothing. One run, a demonstration,
+  not a measurement ([loop-design.md §14](../../docs/loop-design.md#14-results)).
+- Everything else here is scripted: the hooks and the browser are real, the agents' edits are not.
+- A load that succeeds says the text compiled and its top-level forms ran in that process. It does
+  not say the page now behaves as intended, that definitions removed from the file are gone, or
+  that a fresh process would load the project ([loop-design.md §4](../../docs/loop-design.md#4-states)).

@@ -1,0 +1,208 @@
+diff --git a/deps.edn b/deps.edn
+index fa25740..3e92e36 100644
+--- a/deps.edn
++++ b/deps.edn
+@@ -43,6 +43,8 @@
+                      ;; metadata (the default reader drops it). Dev-only.
+                      org.clojure/tools.reader {:mvn/version "1.5.0"}
+                      ring/ring-devel {:mvn/version "1.15.3"}
++                     ;; reports loads and pointers to a coding agent (formwork's live loop)
++                     io.github.mapidentity/formwork-report {:local/root "../formwork/report"}
+                      nrepl/nrepl {:mvn/version "1.5.1"}
+                      cider/cider-nrepl {:mvn/version "0.58.0"}}}
+ 
+diff --git a/dev/dev_reload.clj b/dev/dev_reload.clj
+index 7768456..036e4fe 100644
+--- a/dev/dev_reload.clj
++++ b/dev/dev_reload.clj
+@@ -15,6 +15,7 @@
+   (:require
+     [clojure.string :as str]
+     [clojure.tools.logging :as log]
++    [formwork.report :as report]
+     [jsonista.core :as json]
+     [myapp.web.inspector :as inspector]
+     [org.httpkit.server :as http-kit])
+@@ -197,6 +198,35 @@
+         {:ok false
+          :error (str "unresolved source: " (pr-str src))}))))
+ 
++(defn- session-name
++  "How the inspector names an agent session: harness, label, id prefix."
++  [{:keys [harness label session]}]
++  (str (or harness "agent") (when label (str " \"" label "\"")) " · " (subs session 0 (min 8 (count session)))))
++
++(defn- handle-point!
++  "Browser -> \"the developer points an agent at this\" (Shift+click in inspect mode).
++  The same path confinement as an open; then formwork.report/pointed!, for the agent
++  session the developer chose when more than one works on this project."
++  [channel src line column session]
++  (let [reply (fn [m] (http-kit/send! channel (json/write-value-as-string m)))
++        sessions (report/sessions)]
++    (if-let [f (resolve-source-file src)]
++      (cond
++        (and session (not-any? #(= session (:session %)) sessions))
++        (reply {:type "point-result" :ok false :error "that agent session has ended"})
++
++        (and (nil? session) (next sessions))
++        (reply {:type "choose-session" :src src :line line :col column
++                :sessions (mapv #(select-keys % [:session :harness :label :active-at]) sessions)})
++
++        :else
++        (let [to (or (some #(when (= session (:session %)) %) sessions) (first sessions))
++              id (report/pointed! {:file {:path (.getPath f) :line line :col column}}
++                                  (cond-> {:via "inspector"} session (assoc :to {:session session})))]
++          (reply {:type "point-result" :ok (boolean id) :src src :line line
++                  :to (when to (session-name to)) :waiting (empty? sessions)})))
++      (reply {:type "point-result" :ok false :error (str "unresolved source: " (pr-str src))}))))
++
+ (defn- handle-cursor!
+   "Editor -> highlight.
+   Confine the path, resolve the cursor to a component +
+@@ -237,6 +267,7 @@
+                         (set-role! channel :editor)
+                         (handle-cursor! (get msg "file") (get msg "line") (get msg "col")))
+              "open" (handle-open! channel (get msg "src") (get msg "line") (get msg "col"))
++             "point" (handle-point! channel (get msg "src") (get msg "line") (get msg "col") (get msg "session"))
+              ;; After a morph the browser asks for the editor's cursor to be re-sent,
+              ;; so the reverse highlight reappears against the freshly-morphed DOM.
+              "request-resend" (request-cursor-resend!)
+diff --git a/dev/hot_reload.clj b/dev/hot_reload.clj
+index 7529310..c4da926 100644
+--- a/dev/hot_reload.clj
++++ b/dev/hot_reload.clj
+@@ -3,6 +3,7 @@
+   (:require
+     [clojure.tools.logging :as log]
+     [dev-reload :as dev-reload]
++    [formwork.report :as report]
+     [inspector-load :as inspector-load]
+     [myapp.core :as core]
+     [seed])
+@@ -86,8 +87,11 @@
+           ;; View namespaces go through the inspector's tools.reader load (for
+           ;; element-level source metadata); everything else is a normal load. A
+           ;; view-ns edit is morphable; other .clj edits force a full reload.
+-          (let [view? (inspector-load/reload-changed! file-path)]
+-            (when-not view? (load-file file-path))
++          ;; formwork.report/load! records whether this text loaded (for a coding
++          ;; agent); it returns what the load returns and rethrows what it throws.
++          (let [view? (report/load! file-path
++                                    #(or (inspector-load/reload-changed! file-path)
++                                         (do (load-file file-path) nil)))]
+             (after-refresh (boolean view?)))
+           (let [duration-seconds (/ (- (System/nanoTime) start-time) 1e9)]
+             (log/info "Successfully reloaded file"
+@@ -203,6 +207,9 @@
+     (reset! file-watcher
+       {:watch-service ws
+        :thread thread})
++    ;; Tell formwork's live loop which loader watches what (dev only; no-op when
++    ;; FORMWORK_LOOP=off).
++    (report/watching! {:loader "hot-reload" :paths ["src"]})
+     (log/info "File watcher started" {:watch-path "src + static"})))
+ 
+ #_{:clojure-lsp/ignore [:clojure-lsp/unused-public-var]}
+diff --git a/src/myapp/web/inspector.js b/src/myapp/web/inspector.js
+index 14f4696..e5458a1 100644
+--- a/src/myapp/web/inspector.js
++++ b/src/myapp/web/inspector.js
+@@ -8,6 +8,8 @@
+ // it carries both data-myapp-src (defn) and data-myapp-callsite (invocation).
+ // Alt+wheel walks the ancestor chain without moving the mouse; a click opens the
+ // CURRENT selection via {type:"open"} to the server (which pushes to the editor).
++// Shift+click points a coding agent at it instead ({type:"point"}, formwork's live
++// loop); with more than one agent session the server asks which one.
+ //
+ // REVERSE (code → element): with the inspector engaged, the server pushes
+ // {type:"highlight", component, file, defn-lines, element, callsite} as the
+@@ -52,6 +54,13 @@
+     '.fy-insp-toast{position:fixed;left:10px;bottom:44px;z-index:2147483647;pointer-events:none;color:#fff;' +
+       'font:11px/1.4 ui-monospace,monospace;padding:4px 8px;border-radius:4px;opacity:0;transition:opacity .15s}' +
+     '.fy-insp-toast.show{opacity:1}' +
++    '.fy-insp-pick{position:fixed;left:10px;bottom:76px;z-index:2147483647;display:none;' +
++      'font:12px/1.4 ui-monospace,monospace;background:#1e1b4b;color:#e0e7ff;padding:6px;border-radius:6px;' +
++      'box-shadow:0 2px 8px rgba(0,0,0,.35)}' +
++    '.fy-insp-pick.show{display:block}' +
++    '.fy-insp-pick button{display:block;width:100%;text-align:left;margin:2px 0;font:inherit;cursor:pointer;' +
++      'background:#312e81;color:#fff;border:0;border-radius:4px;padding:3px 8px}' +
++    '.fy-insp-pick button:hover{background:#6366f1}' +
+     // While inspecting, a click does something different (jump to source), so
+     // signal it with a magnifying-glass cursor everywhere — except dev-overlay
+     // UI (ours and siblings like the construction view), which gets a normal
+@@ -78,10 +87,11 @@
+   var label = el('div', 'fy-insp-label');
+   var badge = el('div', 'fy-insp-badge');
+   var toast = el('div', 'fy-insp-toast');
++  var pick = el('div', 'fy-insp-pick');
+   // data-myapp-overlay is the shared contract for client-injected dev UI: the
+   // server's HTML never contained these nodes, so the dev-reload body morph
+   // must not remove them, and sibling overlays don't swallow each other's clicks.
+-  [box, label, badge, toast].forEach(function (n) {
++  [box, label, badge, toast, pick].forEach(function (n) {
+     n.setAttribute('data-myapp-overlay', '1');
+     document.body.appendChild(n);
+   });
+@@ -122,6 +132,12 @@
+         var m = JSON.parse(e.data);
+         if (m && m.type === 'open-result') {
+           flash(m.ok ? ('→ ' + m.src + ':' + m.line) : ('open failed: ' + (m.error || '')), m.ok);
++        } else if (m && m.type === 'point-result') {
++          flash(m.ok ? (m.waiting ? 'pointed out: waiting for an agent session'
++                                  : 'pointed out to ' + (m.to || 'the agent'))
++                     : ('point failed: ' + (m.error || '')), m.ok);
++        } else if (m && m.type === 'choose-session') {
++          choose(m);
+         } else if (m && m.type === 'highlight') {
+           handleHighlight(m);
+         } else if (m && m.type === 'connected') {
+@@ -160,6 +176,34 @@
+     }
+   }
+ 
++  function sendPoint(srcAttr, session) {
++    var loc = parseSrc(srcAttr);
++    if (ws && ws.readyState === 1) {
++      var msg = { type: 'point', src: loc.file, line: loc.line, col: loc.col };
++      if (session) msg.session = session;
++      ws.send(JSON.stringify(msg));
++    } else {
++      flash('dev socket not connected', false);
++    }
++  }
++  // More than one agent session works on this project: the developer says which.
++  function choose(m) {
++    pick.textContent = '';
++    var h = el('div', ''); h.textContent = 'Point which agent at ' + m.src + ':' + m.line + '?';
++    pick.appendChild(h);
++    var srcAttr = m.src + ':' + m.line + (m.col ? ':' + m.col : '');
++    (m.sessions || []).forEach(function (s) {
++      var b = el('button', '');
++      b.textContent = (s.harness || 'agent') + (s.label ? ' "' + s.label + '"' : '') + ' · ' + String(s.session).slice(0, 8);
++      b.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation();
++        pick.classList.remove('show'); sendPoint(srcAttr, s.session); });
++      pick.appendChild(b);
++    });
++    var c = el('button', ''); c.textContent = 'cancel';
++    c.addEventListener('click', function (ev) { ev.preventDefault(); ev.stopPropagation(); pick.classList.remove('show'); });
++    pick.appendChild(c);
++    pick.classList.add('show');
++  }
+   var toastTimer = null;
+   function flash(msg, ok) {
+     toast.textContent = msg;
+@@ -306,11 +350,12 @@
+     e.stopPropagation(); // inspect mode swallows the app's click
+     // Open the CURRENT selection's source — the step the Alt+wheel walk landed on
+     // (defn or call site), not whatever happens to be under the pointer.
++    var send = e.shiftKey ? sendPoint : sendOpen; // Shift+click: point an agent at it
+     if (hoverChain.length) {
+-      sendOpen(hoverChain[hoverIdx].src);
++      send(hoverChain[hoverIdx].src);
+     } else {
+       var leaf = e.target.closest ? e.target.closest('[data-myapp-src]') : null;
+-      if (leaf) sendOpen(leaf.getAttribute('data-myapp-src'));
++      if (leaf) send(leaf.getAttribute('data-myapp-src'));
+     }
+   }
+ 
