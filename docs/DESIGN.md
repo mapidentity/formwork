@@ -445,6 +445,26 @@ test fails; Stop and its Pi counterpart did not repeat it, by design: what the a
 after its last change is not told again. Their blocking path is covered by the tests above, not
 by these runs, as are the repair refusal and the text before an edit.
 
+### Release testing (0.3.0) **[tested]**
+
+Released on 2026-12-13 (tag `v0.3.0` = 3241be2). CI passed on Linux, macOS and the Pi job. From
+GitHub, each as a new unprivileged user:
+- **Pi 1.9.1:** an install put back at 0.2.0 moved to 0.3.0 with `pi update --extensions`, and a
+  pinned install `@v0.3.0`.
+- **Claude Code 2.1.346:** a 0.2.0 plugin moved to 0.3.0 with `claude plugin marketplace update`
+  and `claude plugin update`, and a pinned marketplace `#v0.3.0`.
+- **The command line:** a clone pinned at `v0.2.0`, then pulled.
+
+`formwork doctor` named each installation as 0.3.0. One session per harness with the installed
+copy and the local model: in Claude Code, verification ran at the monorepo root of the fixture
+above; in Pi, a change made with `bash` was followed by its new clj-kondo warning, and the
+module's old warning was not reported as new.
+
+Overhead (`test/perf/overhead.clj`, two runs each against 0.2.0 on one machine): an edit check
+takes about 10–15 ms more, the cost of checking a repair against the text before the change; a
+large project's warm session start about 45 ms more, with each module analysed into its own
+cache; the rest is unchanged within the noise.
+
 ### Two setups, optimized apart **[judgment]**
 
 formwork serves two setups that want different things. Mixing them made the question of
