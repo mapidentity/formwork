@@ -428,3 +428,4 @@ model.
   narrows the first idea noted here. Reloading covers only what the agent changed, with a plain
   `require :reload` before the agent's own evaluations. Files whose reload would disturb the
   running system are held back, the user consents when granting access, and hooks never reload.
+  Where the project reloads by itself (a file watcher), formwork does not reload at all.
