@@ -24,12 +24,14 @@ REPL is a second process without any of that.
 - **Used only when a person says so, per project.** `formwork attach`, run by the user, records
   the grant outside the repository. Finding a REPL changes nothing, and no project file can grant it.
 - **The REPL stays the developer's.** formwork opens one session per call and closes it. It
-  interrupts only its own evaluations. It never starts, stops, restarts, reloads, resets or
-  changes the classpath, and hooks never evaluate there.
+  interrupts only its own evaluations. It never starts, stops, restarts, resets or changes the
+  classpath, and hooks never evaluate there. It reloads only what the agent changed, only right
+  before the agent's own evaluation, and only if the person who granted access chose that (§5).
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
-  (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do automatic
-  reloading and restarts. **[tested]**
+  (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
+  **[tested]** Reloading survives in a narrower form: only the namespaces the agent changed,
+  without the clean slate.
 - **The agent is told.** Which runtime, that it holds live state, which module it serves, and
   which safeguards are missing: in the tool description and in a header on the first result.
   `formwork doctor` shows the same, plus the discovery source and the grant.
@@ -78,9 +80,24 @@ carry over:
   - 2 were stopped as stalled.
 - Compute time per run fell by 50–64% because hangs no longer hung.
 
-An attached REPL loses exactly that unasked part: no reloading, no restarting. This design
-therefore treats attaching as a convenience for teams that work REPL-first. It is not a
-research-backed default.
+**How much the agent depends on the automatic reload** **[measured]**. This is an offline count
+for this design over every recorded run that offered the REPL tool: 13 configurations, 667
+evaluations (Appendix B).
+- The agent reloaded a namespace itself in 21 evaluations (3%).
+- 81 evaluations came right after an automatic reload. In 78 of them the agent had not asked for
+  one. In at least 59 its code used a reloaded namespace by name, alias or `ns` argument; aliases
+  made in earlier calls are not counted, so the true number is higher.
+- 4 reloads failed, and the agent was told that the namespace was not loaded.
+
+Without the automatic reload, those evaluations would have run the code from before the agent's
+edit, and nothing would have said so: a stale success looks like any other. This is exposure,
+not an outcome effect, because no experiment compared the REPL with and without reloading. It
+does show that the model does not reload by itself, so a note asking it to would lean on a habit
+it lacks.
+
+An attached REPL cannot keep the restart. It can keep the reload in a narrower form (§5).
+Attaching as a whole stays a convenience for teams that work REPL-first, not a research-backed
+default.
 
 ## 2. Prior art and libraries
 
@@ -165,7 +182,7 @@ tool. A runtime is a description plus two operations:
  :grant       {:granted "2026-12-13T09:12:00Z" :by :terminal}
  :versions    {:nrepl "1.8.0" :clojure "1.12.8" :java "25"}
  :safeguards  {:deadline :interrupt :hard-stop false :wait-report true :print-bounds true
-               :output-cap :client :auto-reload false :restart false}}
+               :output-cap :client :reload :agent-changed :restart false}}   ; :reload :none without consent
 
 (evaluate! runtime {:code s :ns s :timeout-s n}) ;=> {:status :results :out :notes :header}
 (report runtime)                                 ;=> lines for doctor
@@ -175,7 +192,7 @@ tool. A runtime is a description plus two operations:
 |---|---|---|---|---|---|
 | started by | formwork | formwork | the developer | the developer | — |
 | live application state | no | no | **yes** | **yes** | — |
-| reload before evaluating | yes | yes | **no** | **no** | — |
+| reload before evaluating | changed namespaces and their dependents, from a clean slate | the same | **only the namespaces the agent changed, plain `require :reload`, if granted** (§5) | the same | — |
 | deadline | watcher in the JVM; kill as last resort | timeout; kill | **interrupt only** | **interrupt only** | — |
 | a busy loop | stopped (process killed) | stopped (process killed) | keeps running, unless the JVM allows nREPL's JVMTI stop | keeps running | — |
 | stall / where it waits | early stop and report | — | report at the deadline | — | — |
@@ -269,9 +286,9 @@ Attaching does not switch the agent's tool on: `:tools` still decides whether th
   code path that signals or destroys it.
 - closes a session it did not create, or sends `interrupt` without its own session id and
   evaluation id.
-- reloads namespaces, or calls refresh, reset, halt, start or stop functions (tools.namespace,
-  Integrant, Component, mount). The agent may reload a namespace it edited with
-  `(require 'x :reload)`: that is its own explicit evaluation, visible in the transcript.
+- reloads from a hook or on an edit, reloads a namespace the agent did not change, unmaps vars
+  (the managed REPL's clean slate), or calls refresh, reset, halt, start or stop functions
+  (tools.namespace, Integrant, Component, mount). What it does reload, and when, is below.
 - `require`s a namespace that is not loaded. Loading runs its top-level forms in the
   developer's process. When `ns` names an unloaded namespace, the call fails and tells the agent
   to require it itself.
@@ -281,11 +298,53 @@ Attaching does not switch the agent's tool on: `:tools` still decides whether th
   tool or of `formwork eval` evaluates.
 - retries an evaluation. Effects may not be repeatable.
 
-This replaces the earlier note in DESIGN.md §7 ("reloading the project's way, and first only to
-say 'your change did not load'"). What survives of it is information: §8's staleness note says
-which changed files the developer's REPL has not been asked to reload, without evaluating
-anything. An automatic load after each edit would need its own, separately granted setting
-(Open decision 7).
+**Reloading what the agent changed** **[judgment]**. It is offered when the user grants
+attaching (Open decision 7).
+- **When.** At the start of a call of the agent's eval tool, before its code runs. Never from a
+  hook, never on an edit, and not for `formwork eval` run by a person unless asked (`--reload`).
+- **What.** The namespaces of files the agent changed since its last evaluation in this REPL.
+  formwork's hooks already record the agent's edits, and it sees files changed by shell commands.
+  - Only namespaces the REPL has loaded are reloaded (checked in the same request). Loading a new
+    namespace would run its top-level forms for the first time, so that stays the agent's choice.
+  - Files the developer changed are left alone.
+- **How.** `(require 'x :reload)` for each, in dependency order: what a developer's "load file"
+  does. There is no clean slate (no unmapping), and dependents are not reloaded: callers reach the
+  new functions through their vars.
+- **Gates**, read from the files without evaluating anything. A file is not reloaded when:
+  - it does not read, or clj-kondo reports an error in it;
+  - it defines records, types, protocols or interfaces, or uses `gen-class`: existing instances
+    would stop matching;
+  - it holds state in a plain `def` (an atom, ref, agent, volatile, delay, promise or constructed
+    object): reloading would replace the developer's state;
+  - it calls anything at the top level besides definitions.
+
+  Offline, on the files the research's REPL reloaded (the final version of each, 92 files), 86
+  pass and 6 would be held back: 5 for records or protocols, 1 for state in a `def`
+  **[measured]** (Appendix B). The research projects are small; a production code base will
+  hold back more.
+- **What the agent is told.** One line:
+  - what was reloaded;
+  - what was held back and why ("shop.inventory not reloaded: it defines a protocol; reload it
+    yourself if that is intended, or ask the user");
+  - what was removed from a file but is still defined in the REPL (there is no clean slate);
+  - a changed `defmulti` dispatch function, which a reload does not replace (Clojure keeps the
+    existing multimethod).
+- **A failed reload** is reported first. The namespace may now be partly loaded, and the result
+  says so. The agent's code is not evaluated if it uses that namespace, as in the managed REPL.
+- **Without the user's choice,** nothing is reloaded. The line then lists the changed namespaces
+  that were not reloaded.
+- **The cost to the developer**, named in the grant prompt:
+  - from the moment of a reload, the running application uses the agent's code, finished or not;
+  - a developer editing the same file has the definitions from their editor replaced by the file's.
+- **Out:**
+  - loading after every edit from a hook (the "push" of the field-report review): it would act on
+    the developer's process with no agent call to tie it to;
+  - the managed REPL's clean slate: unmapping the vars of a namespace the developer's running
+    system uses would break it.
+
+This revises the first idea in DESIGN.md §7 ("reloading the project's way, and first only to
+say 'your change did not load'"): reloading is narrowed to what the agent changed, at the moment
+it evaluates, with the user's consent.
 
 **Sessions** **[tested]** for the facts, **[judgment]** for the choice:
 - **One connection and one cloned session per call,** closed at the end of the call. An
@@ -336,7 +395,8 @@ disposable one:
    made by a person with `formwork attach`.
    - The command shows what it found: port file, versions, `user.dir`, modules served,
      safeguards (whether busy loops can be stopped).
-   - It asks for confirmation in a terminal, and records the grant in
+   - It asks for confirmation in a terminal. Separately, it asks whether formwork may reload the
+     namespaces the agent changes before the agent's evaluations (§5). It records the grant in
      `$XDG_CONFIG_HOME/formwork/attach.edn`, outside every repository.
    - `formwork attach --off` withdraws it; `--status` shows it.
    - In harnesses: `/formwork:attach` in Claude Code (`disable-model-invocation: true`, as
@@ -434,11 +494,14 @@ When attached, the description reads:
 
 > Evaluate Clojure code in the developer's running REPL (nREPL, services/api). It holds the live
 > application: its state, data and connections are real, and what you define or change there is
-> visible to the developer at once. Changed files are NOT reloaded automatically: reload a
-> namespace you edited with `(require 'x :reload)`. Without `ns`, code runs in `formwork.scratch`.
-> A loop that does not stop cannot be ended by formwork.
+> visible to the developer at once. Namespaces you changed are reloaded before each call, except
+> files with records, protocols, state in a `def` or top-level calls; a note says which were held
+> back. Without `ns`, code runs in `formwork.scratch`. A loop that does not stop cannot be ended
+> by formwork.
 
-(The sentence about `formwork.scratch` depends on Open decision 2.)
+The sentences about reloading and `formwork.scratch` depend on Open decisions 7 and 2. Without
+reloading, the description says instead: "Changed files are NOT reloaded: reload a namespace you
+edited with `(require 'x :reload)`."
 
 **A header**, on the first result of a session and whenever any of it changes:
 - the runtime changes;
@@ -450,7 +513,7 @@ example:
 
 ```
 ;; developer's REPL: nREPL 1.8.0, JVM 25, services/api/.nrepl-port — live application state;
-;; no automatic reload; a runaway loop cannot be stopped here
+;; only what you changed is reloaded; a runaway loop cannot be stopped here
 ```
 
 This answers, in one place:
@@ -463,10 +526,10 @@ This answers, in one place:
 The managed runtime gets a matching first-call header: "formwork's own REPL: fresh process,
 changed files reloaded before each call".
 
-**Staleness note** **[judgment]**. A line like ";; changed since your last evaluation, not
-reloaded: src/shop/cart.clj (shop.cart)". formwork computes it from its own file index, with no
-evaluation, before each attached call. It keeps the information the managed runtime acted on in
-23 research evaluations without acting on the developer's process.
+**Reload note** **[judgment]**. One line before the result when anything changed, such as
+";; reloaded shop.cart; not reloaded: shop.inventory (defines a protocol)". Without reloading it
+reads ";; changed since your last evaluation, not reloaded: src/shop/cart.clj (shop.cart)".
+formwork knows what changed from its own file index, with no evaluation.
 
 **doctor**, a new block:
 
@@ -475,7 +538,8 @@ Evaluation (clj_eval, formwork eval)
   Tool: on (:tools in .formwork.edn)
   Runtime: the developer's REPL — nREPL 1.8.0, Clojure 1.12.8, JVM 25
   Found: services/api/.nrepl-port (answering; user.dir and classpath match)
-  Owner: the developer; formwork never starts, stops, reloads or restarts it
+  Owner: the developer; formwork never starts, stops or restarts it
+  Reloads: the namespaces the agent changed, before its evaluations (chosen when granting)
   Live application state: yes
   Authorized: for this project since 2026-12-13 (formwork attach); withdraw: formwork attach --off
   Serves: services/api, libs/util
@@ -534,15 +598,23 @@ invite it to try.
 | no Java on the client | the attachment suite against Babashka's server with `PATH` holding only `bb` (as in Appendix A) | bb |
 | hooks never evaluate | after-edit, after-command, Stop and SessionStart with a grant in place: the recording fake receives no operation at all | fake |
 | unbalanced code, ending forms | not evaluated, repair offered; `(System/exit 0)` refused | fake |
+| reloading what the agent changed | an agent edit is reloaded before its next evaluation, a developer edit is not; an unloaded namespace is not loaded; files with a record, protocol, state in a `def` or a top-level call are held back with the reason; a failed reload is reported and code using it is not evaluated; a removed function is reported as still defined; without the user's choice, only the note; no reload from any hook | JVM, bb |
 
 **A real-model experiment** (proposed; not to be run without a decision, like the research's):
 - **Question:** does evaluating in the developer's REPL help an agent, and what does it cost in
   safety?
-- **Arms:** (A) formwork's managed REPL; (B) attached to a "developer" REPL that the harness
-  starts with seeded state, as an unprivileged user; (C) no evaluation tool: checks only,
-  formwork's default. The arms are interleaved in one batch: in the research, one identical
-  request scored 59–71 of 81 at different times of day, so only results from the same batch
-  compare **[measured]**.
+- **Arms:**
+  - (A) formwork's managed REPL;
+  - (B1) attached to a "developer" REPL that the harness starts with seeded state, as an
+    unprivileged user, with reloading of what the agent changed;
+  - (B2) the same, with the reload note only;
+  - (C) no evaluation tool: checks only, formwork's default.
+
+  B1 against B2 answers Open decision 7. The arms are interleaved in one batch: in the research,
+  one identical request scored 59–71 of 81 at different times of day, so only results from the
+  same batch compare **[measured]**.
+- **Measure for B1 against B2:** evaluations that ran code older than the files, counted from the
+  evaluation log and the file index.
 - **Tasks:**
   - **(i)** The storefront development tasks, where nothing depends on a running system: no harm?
   - **(ii)** 4–6 new tasks whose facts exist only in the running process: data loaded at start,
@@ -572,11 +644,11 @@ Each step lands with its tests and documentation. Sizes are estimates.
    command and the Pi `/formwork attach`.
 4. **Selection and routing** (`formwork.eval`, ~150 lines): one path for `formwork eval`, MCP
    `clj_eval` and Pi. Descriptions, header, MCP annotations, the lock, the session list for cleanup.
-5. **Safeguards** (~200 lines):
+5. **Safeguards and reloading** (~320 lines):
    - where-it-waits report (`hang.clj`'s patterns moved to a namespace both sides use);
    - project frames;
    - detection of evaluations left running;
-   - staleness note;
+   - reloading what the agent changed: tracking, gates, dependency order, the note (~120 lines);
    - refusal of unbalanced code and of ending forms;
    - evaluation log.
 6. **doctor** (~60 lines).
@@ -608,9 +680,16 @@ Each with a recommendation.
 6. **Reset, refresh and `add-lib` calls.** Allowed, as the agent's explicit choice (recommended
    for v1, with the log as the record). Or refused like the ending forms, unless the grant
    allows them.
-7. **Loading the edited file after each edit** ("push"), suggested in the field-report review.
-   Out of v1: it is formwork acting on the developer's process unasked. If wanted, a separate
-   setting with its own grant, using a function the project names.
+7. **Reloading what the agent changed** (§5). Offered when granting access. Recommended on:
+   the agent reloads by itself in 3% of evaluations, and stale results look like real ones. The
+   alternatives:
+   - off, with the note only;
+   - the project's own reload function named at grant time (clj-reload, tools.namespace, an
+     Integrant reset) instead of `require :reload`. That is closer to "the project's way", but
+     heavier: those restart components.
+
+   Sub-questions: whether to reload dependents too (needed for macros and inlined constants), and
+   how strict the state gate should be. Loading after every edit from a hook stays out.
 8. **ClojureScript REPLs** (shadow-cljs: `.shadow-cljs/nrepl.port`, then switching to a build's
    runtime). Out of v1; reported by `doctor`.
 9. **Remote hosts, TLS, Unix domain sockets.** v1: loopback TCP only. Unix sockets (nREPL
@@ -662,3 +741,21 @@ on one machine.
 | stale port file, nothing listening | connection refused in 2 ms | — |
 | port answered by an HTTP server | no bencode reply; `describe` gave up after its 3 s limit | — |
 | client with no Java on `PATH` or in `JAVA_HOME` | — | works: the client needs only Babashka |
+
+## Appendix B: the reload counts (2026-12-13)
+
+These are offline counts over the research repository's recorded runs (`results/*/*/*/*/trace.jsonl`,
+every configuration with `clj_eval`). They use no model calls and no evaluation.
+
+- **Automatic reloads.** An evaluation counts as following an automatic reload when its result
+  carries the managed REPL's `;; reloaded …` or `;; RELOAD FAILED for …` line.
+- **Explicit reloads.** The agent's own reloads were found with the textual rule of the
+  research's `bench/scripts/eval_usage.py` (`:reload`, `load-file`, `load`, tools.namespace,
+  `refresh`).
+- **Use of a reloaded namespace.** "Used" means the code names a reloaded namespace, requires it
+  with an alias and calls through that alias, or evaluates with it as `ns`.
+- **Gates.** For each reloaded namespace, its file was rebuilt as it was at the end of the run:
+  the task's source plus that file's part of the run's `diff.patch`. Of 94 (run, namespace)
+  pairs, 2 files could not be found and are left out; for 2 more the patch did not apply and the
+  task's own file was used. Each file was then read with the Clojure reader (`*read-eval*` off)
+  and classified by the top-level forms it holds.
