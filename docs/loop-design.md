@@ -301,11 +301,13 @@ delivery; the project's own tool owns the choice it shows the developer.
 - **Concurrent consumption.** Delivery is decided by the claim file: whichever prompt hook
   creates it first (create-new, atomic) delivers; every other one skips the pointer. Tested with
   eight concurrent prompts of one session and twenty pointers: each claimed exactly once.
-- **Failure semantics: at most once.** The claim is written before the hook returns its text.
-  If the harness then loses the hook's output (it crashes, or drops output past its timeout),
-  that pointer is lost, not delivered twice. If the claim cannot be written (an unwritable
-  directory), the pointer is not delivered. Exactly once holds when the harness delivers what the
-  hook returned. A registry write that fails leaves the session unknown to the project's tools
+- **Failure semantics: at most once, never exactly once.** The claim is written before the hook
+  returns its text, and nothing confirms that the text reached the model. A pointer is
+  therefore **lost**, not delivered twice, when the consumer fails after claiming it: the hook
+  process is killed or crashes before printing, or the harness drops its output (it crashes, or
+  the hook ran past its timeout). If the claim cannot be written (an unwritable directory), the
+  pointer is not delivered. formwork does not offer exactly-once delivery; the developer points
+  again. A registry write that fails leaves the session unknown to the project's tools
   and to the candidate rule, so a pointer may then reach the one session that is registered;
   `formwork doctor` lists the sessions it knows.
 
@@ -622,6 +624,10 @@ formwork carries it to the agent.
 - **Changes found after a command** (Bash, MCP, a Pi tool) may be the developer's; they are
   reported as such and never block Stop.
 - **At most once.** A pointer is claimed before it is shown; a crash in between loses it.
+- **Runtime identity is a process id plus its start time.** Where the start time cannot be
+  read (the header has none, or the system gives none), the runtime is *uncertain* and its
+  reports are not used (§3): the loop then says less, never something about the wrong process.
+  It is not authentication: any process of the same user can write a header.
 - **Sessions register once the loop has been used on the machine** (the `loop` directory
   exists); before the very first report, a pointer waits for the first session that asks.
 - **Each reporting process leaves a runtime**, also a one-off `bb -e` that only points: ended

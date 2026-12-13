@@ -189,8 +189,8 @@ the environment its harness was started with, or from Pi's session name (`pi --n
   `:harness`, `:label` and `:active-at`) and pass `:to`.
 - With **none**, it waits for the first session that gets a message, until it expires.
 
-A pointer is delivered at most once: if the harness loses what formwork attached, it is gone,
-never doubled. The rules: [loop-design.md §6](../docs/loop-design.md#6-pointing).
+A pointer is delivered at most once, never twice: if the hook fails after taking it, or the
+harness loses what formwork attached, it is gone, and the developer points again. The rules: [loop-design.md §6](../docs/loop-design.md#6-pointing).
 
 ## Checks
 
