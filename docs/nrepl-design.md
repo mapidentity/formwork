@@ -31,8 +31,8 @@ REPL is a second process without any of that.
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
   (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
-  **[tested]** Reloading survives in a narrower form: only the namespaces the agent changed,
-  without the clean slate.
+  **[tested]** Reloading survives in a narrower form: the namespaces the agent changed and the
+  dependents that captured them, without the clean slate.
 - **The agent is told.** Which runtime, that it holds live state, which module it serves, and
   which safeguards are missing: in the tool description and in a header on the first result.
   `formwork doctor` shows the same, plus the discovery source and the grant.
@@ -195,7 +195,7 @@ tool. A runtime is a description plus two operations:
 |---|---|---|---|---|---|
 | started by | formwork | formwork | the developer | the developer | — |
 | live application state | no | no | **yes** | **yes** | — |
-| reload before evaluating | changed namespaces and their dependents, from a clean slate | the same | **only the namespaces the agent changed, plain `require :reload`, if granted and the project does not reload by itself** (§5) | the same | — |
+| reload before evaluating | changed namespaces and their dependents, from a clean slate | the same | **the namespaces the agent changed and the dependents that captured them, plain `require :reload`, if granted and the project does not reload by itself** (§5) | the same | — |
 | deadline | watcher in the JVM; kill as last resort | timeout; kill | **interrupt only** | **interrupt only** | — |
 | a busy loop | stopped (process killed) | stopped (process killed) | keeps running, unless the JVM allows nREPL's JVMTI stop | keeps running | — |
 | stall / where it waits | early stop and report | — | report at the deadline | — | — |
@@ -311,8 +311,37 @@ attaching (Open decision 7).
     namespace would run its top-level forms for the first time, so that stays the agent's choice.
   - Files the developer changed are left alone.
 - **How.** `(require 'x :reload)` for each, in dependency order: what a developer's "load file"
-  does. There is no clean slate (no unmapping), and dependents are not reloaded: callers reach the
-  new functions through their vars.
+  does. There is no clean slate (no unmapping).
+- **Dependents that captured the old code** are reloaded too **[judgment]**. A call inside a
+  function body goes through the var at call time, so it sees the new definition without a
+  reload. Some references are fixed when the *referring* namespace loads, and only reloading it
+  updates them:
+  - **Macros.** A dependent uses a macro of the changed namespace: the expansion is compiled into
+    the dependent.
+  - **Inlined code.** A dependent uses a `^:const` var or a `definline` of it.
+  - **Load-time captures.** A top-level form of the dependent runs or holds the changed
+    namespace's code when it loads: `(def routes [["/orders" {:post orders/place}]])` holds the
+    old function, `(def by-handler (util/index-by peek routes))` holds data computed with the
+    old one.
+  - **Direct linking.** If the REPL runs with `clojure.compiler.direct-linking`, every call is
+    compiled past the var, and every loaded dependent counts. formwork reads that property in the
+    identity request.
+
+  formwork finds these dependents in the clj-kondo analysis it already makes. Usages record their
+  enclosing definition, macros and constants are marked, and the closure is transitive: a
+  reloaded dependent's own capturing dependents follow. It reloads them after the namespace they
+  depend on, each through the same gates. This is narrower than the managed REPL, which reloads
+  every loaded dependent from a clean slate.
+
+  In the research's storefront project, 82 references cross namespaces **[measured]**
+  (Appendix B):
+  - 75 are inside function or method bodies, which a plain reload reaches;
+  - 6 use a macro of `shop.macros`;
+  - 1 is a load-time capture (`routes-by-handler` in `shop.http`).
+
+  storefront routes by keyword. A Ring or reitit application that puts handler functions in its
+  route data would have many more captures. In the recorded runs, 15 of 77 automatic reloads
+  covered more than one namespace.
 - **Gates**, read from the files without evaluating anything. A file is not reloaded when:
   - it does not read, or clj-kondo reports an error in it;
   - it defines records, types, protocols or interfaces, or uses `gen-class`: existing instances
@@ -330,6 +359,11 @@ attaching (Open decision 7).
   - what was held back and why ("shop.inventory not reloaded: it defines a protocol; reload it
     yourself if that is intended, or ask the user");
   - what was removed from a file but is still defined in the REPL (there is no clean slate);
+  - a dependent that was held back, and what in it stays old ("shop.http not reloaded: it holds
+    state in a def; routes-by-handler still uses the old shop.util/index-by");
+  - that a running system started before the change may still hold the old functions: a server
+    whose handler was built at start, components that closed over a function. formwork cannot
+    see these and does not restart anything; only the developer's reset reaches them.
   - a changed `defmulti` dispatch function, which a reload does not replace (Clojure keeps the
     existing multimethod).
 - **A failed reload** is reported first. The namespace may now be partly loaded, and the result
@@ -660,6 +694,7 @@ invite it to try.
 | hooks never evaluate | after-edit, after-command, Stop and SessionStart with a grant in place: the recording fake receives no operation at all | fake |
 | unbalanced code, ending forms | not evaluated, repair offered; `(System/exit 0)` refused | fake |
 | a project that reloads by itself | a test REPL with a polling watcher thread: in `:project` mode formwork sends no reload and the header says edits are live; in `:formwork` mode the run-time check sees an added var appear, stops reloading and says so; hints found in `deps.edn` and `dev/` appear in `doctor` and pre-fill the grant | JVM, bb |
+| dependents of a reload | a changed macro: its users are reloaded after it; a changed function: a caller inside a function body is not reloaded, a `def` that holds the function or data computed with it is; the closure follows a second level; a dependent that fails a gate is held back and the note names what stays old; with direct linking every loaded dependent is reloaded | JVM |
 | reloading what the agent changed | an agent edit is reloaded before its next evaluation, a developer edit is not; an unloaded namespace is not loaded; files with a record, protocol, state in a `def` or a top-level call are held back with the reason; a failed reload is reported and code using it is not evaluated; a removed function is reported as still defined; without the user's choice, only the note; no reload from any hook | JVM, bb |
 
 **A real-model experiment** (proposed; not to be run without a decision, like the research's):
@@ -706,11 +741,12 @@ Each step lands with its tests and documentation. Sizes are estimates.
    command and the Pi `/formwork attach`.
 4. **Selection and routing** (`formwork.eval`, ~150 lines): one path for `formwork eval`, MCP
    `clj_eval` and Pi. Descriptions, header, MCP annotations, the lock, the session list for cleanup.
-5. **Safeguards and reloading** (~320 lines):
+5. **Safeguards and reloading** (~370 lines):
    - where-it-waits report (`hang.clj`'s patterns moved to a namespace both sides use);
    - project frames;
    - detection of evaluations left running;
-   - reloading what the agent changed: tracking, gates, dependency order, the note (~120 lines);
+   - reloading what the agent changed: tracking, capturing dependents from the clj-kondo
+     analysis, gates, dependency order, the note (~170 lines);
    - refusal of unbalanced code and of ending forms;
    - evaluation log.
 6. **doctor** (~60 lines).
@@ -751,7 +787,10 @@ Each with a recommendation.
      heavier: those restart components.
 
    Sub-questions:
-   - whether to reload dependents too (needed for macros and inlined constants);
+   - which dependents to reload: those that captured the changed code, found statically
+     (recommended: fewer reloads in the developer's process), or every loaded dependent as the
+     managed REPL does (simpler, and catches captures the analysis cannot see, such as
+     `requiring-resolve` at load time);
    - how strict the state gate should be;
    - how to treat a project that reloads by itself. Recommended: the grant asks, the hints
      pre-fill the answer, and the run-time check turns formwork's reload off when it sees another
@@ -824,6 +863,14 @@ every configuration with `clj_eval`). They use no model calls and no evaluation.
   `refresh`).
 - **Use of a reloaded namespace.** "Used" means the code names a reloaded namespace, requires it
   with an alias and calls through that alias, or evaluates with it as `ns`.
+- **Namespaces per reload.** The size of each recorded reload is the number of namespaces on its
+  `;; reloaded …` line, including "and N more".
+- **Captures.** The storefront base project was analysed with clj-kondo 2026.12.07 (run as an
+  unprivileged user), using `:var-usages` and `:var-definitions`, keeping references between
+  `shop.*` namespaces. Each reference was classed by its target (macro, `^:const` or
+  `definline`) and its enclosing definition. The 23 references clj-kondo attributes to no
+  definition were read in the source: all are inside `defmethod` bodies, so they count as inside
+  a function.
 - **Gates.** For each reloaded namespace, its file was rebuilt as it was at the end of the run:
   the task's source plus that file's part of the run's `diff.patch`. Of 94 (run, namespace)
   pairs, 2 files could not be found and are left out; for 2 more the patch did not apply and the

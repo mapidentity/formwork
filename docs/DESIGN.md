@@ -425,7 +425,8 @@ model.
 
 - A REPL that is the project's running process (nREPL), not a second one formwork starts. A design
   is proposed for review in [nrepl-design.md](nrepl-design.md) (2026-12-13; not implemented). It
-  narrows the first idea noted here. Reloading covers only what the agent changed, with a plain
-  `require :reload` before the agent's own evaluations. Files whose reload would disturb the
+  narrows the first idea noted here. Reloading covers only what the agent changed, and the
+  dependents that captured it (macros, load-time values), with a plain `require :reload` before
+  the agent's own evaluations. Files whose reload would disturb the
   running system are held back, the user consents when granting access, and hooks never reload.
   Where the project reloads by itself (a file watcher), formwork does not reload at all.
