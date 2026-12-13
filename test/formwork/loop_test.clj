@@ -185,6 +185,26 @@
         (is (= :failed (:state c)))
         (is (:ever-loaded? c) "it did load before: not the agent's to fix at Stop")))))
 
+(deftest a-fix-back-to-earlier-text-is-told-again
+  ;; found with conj-2026: edit (loaded, told), a broken edit (failed, told), the fix restores
+  ;; the first text exactly; its new load must be told, not taken for the first one
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        good "(ns a)\n(def x 1)\n"
+        bad "(ns a)\n(def x (inc))\n"]
+    (watching! root)
+    (agent-edit! root "s1" "src/a.clj" good)
+    (load! root "src/a.clj")
+    (is (str/includes? (:text (loop/updates! root "s1")) "loaded src/a.clj"))
+    (agent-edit! root "s1" "src/a.clj" bad)
+    (load! root "src/a.clj" (ex-info "Wrong number of args (0) passed to: inc" {}))
+    (is (str/includes? (:text (loop/updates! root "s1")) "failed to load src/a.clj"))
+    (agent-edit! root "s1" "src/a.clj" good)
+    (load! root "src/a.clj")
+    (is (str/includes? (str (:text (loop/updates! root "s1"))) "loaded src/a.clj") "the fix's load is told")
+    (testing "the same text loaded again is not told again"
+      (load! root "src/a.clj")
+      (is (nil? (:text (loop/updates! root "s1")))))))
+
 (deftest unknown-basis-is-never-attributed
   (let [root (project! "p" {"src/a.clj" "(ns a)\n"})]
     (watching! root)

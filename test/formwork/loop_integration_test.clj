@@ -154,7 +154,8 @@
                                         [:hookSpecificOutput :additionalContext]))
                            "var demo.core/add")))
       (testing "a session that ends is no longer listed"
-        (hook-as "qwen-code" nil {:hook_event_name "SessionEnd" :session_id "qw-1"})
+        (let [r (fw dir ["hook"] {:in (json/generate-string {:cwd (str dir) :hook_event_name "SessionEnd" :session_id "qw-1"})})]
+          (is (= {:exit 0 :out ""} r) "the hook says nothing and succeeds"))
         (is (= "[\"cc-1\"]" (run-bb "(prn (mapv :session (r/sessions)))")))
         (run-bb "(r/pointed! {:var \"demo.core/add\"} {:via \"again\"})")
         (is (str/includes? (str (get-in (hook-as "claude-code" nil {:hook_event_name "UserPromptSubmit" :session_id "cc-1" :prompt "x"})

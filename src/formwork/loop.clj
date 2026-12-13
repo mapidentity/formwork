@@ -278,7 +278,8 @@
                 ended? (assoc :ended-at now))]
         (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
           (write-private! f (pr-str e)))))
-    (catch Exception _ nil)))
+    (catch Exception _ nil))
+  nil)
 
 (defn- candidates
   "The sessions of `regs` that may have been meant by an untargeted pointer or value `e` of
@@ -427,7 +428,11 @@
       :superseded (str p " changed after your last edit (not by your tools). Loads of it are no longer reported to you.")
       nil)))
 
-(defn- told-key [{:keys [path hash state runtime]}] [path hash state (:runtime runtime)])
+;; What the session was last told about a file in a runtime. A claim is new when it differs from
+;; that: a fix that returns to text whose load was told before (A, B, A) is told again; the same
+;; text loaded again is not.
+(defn- told-slot [{:keys [path runtime]}] [path (:runtime runtime)])
+(defn- told-value [{:keys [hash state]}] [hash state])
 
 (defn updates!
   "The claims the session has not been told yet, worded, and marked as told; `pred` selects
@@ -436,14 +441,17 @@
   [root sid & [{:keys [pred] :or {pred (constantly true)}}]]
   (state/with-lock root
     (let [s (read-session root sid)
-          told (set (:told s))
+          told (into {} (:told-last s))
           fresh (->> (assess root sid {:session s})
-                     (remove #(told (told-key %)))
+                     (remove #(= (told-value %) (get told (told-slot %))))
                      (filter pred))
           texts (keep #(describe root %) fresh)]
       (when (seq fresh)
         (state/write-edn! (session-file root sid)
-                          (assoc s :told (vec (take-last 500 (concat (:told s) (map told-key fresh)))))))
+                          ;; [[slot value] …], the latest 500 files × runtimes
+                          (assoc s :told-last (let [slots (set (map told-slot fresh))]
+                                                (vec (take-last 500 (concat (remove #(slots (first %)) (:told-last s))
+                                                                            (map (juxt told-slot told-value) fresh))))))))
       {:text (when (seq texts) (str/join "\n" texts)) :claims (vec fresh)})))
 
 (defn active?

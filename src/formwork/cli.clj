@@ -1026,8 +1026,9 @@ Common options: --project DIR (default: nearest project root above the current d
                              (let [{c :context notice :notice} ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))]
                                (not-empty (cond-> (or (context c) {})
                                             notice (assoc :systemMessage notice)))))
-        "SessionEnd" (when (and sid (loop-present?))
-                       ((loop-fn 'register!) sid (loop-root opts) {:ended? true}))
+        "SessionEnd" (do (when (and sid (loop-present?))
+                           ((loop-fn 'register!) sid (loop-root opts) {:ended? true}))
+                         nil)
         "PostToolBatch" (context (auto-format! root opts :batch nil)
                           (:text (verify! true)))
         ;; formatting belongs to every finish; keeping the agent working, only to the first
