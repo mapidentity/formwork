@@ -86,7 +86,10 @@ formatter's own file. formwork never duplicates them.
           :report #{:broken :suspicious}} ; what is pushed: by kind (default; also :style)
                                         ; or by the project's levels: #{:error :warning}
  :tools  #{:eval :test}                 ; also :outline :replace-form :insert-form
- :runtime :auto}                        ; :jvm | :lein | :bb | :none
+ :runtime :auto                         ; :jvm | :lein | :bb | :none
+ :loop   {:enabled true                 ; read what the project's processes report (experimental)
+          :wait-ms 2000                 ; wait after an edit for the project's load, 0-10000
+          :stop :block}}                ; :block | :report | :off: a failed load at Stop
 ```
 
 Configuration keys may still change before 1.0. A change is listed in the
@@ -177,6 +180,23 @@ JVM for a JVM project.
 - **Nested repositories.** A nested git repository (a submodule, a vendored checkout, a
   worktree inside the project) is another project, and its files are left to it.
 
+## The live loop (experimental)
+
+On branch `loop-step0`, not released. When a process of the project reports through the
+`formwork-report` library ([report/README.md](../report/README.md)), formwork tells the agent
+whether the project's own loader loaded its edit, and attaches what the developer pointed at in
+the running application to their next message. With no reporting process nothing changes. The
+design, the rules and their limits: [loop-design.md](loop-design.md).
+
+- `:loop {:enabled false}` or `FORMWORK_LOOP=off`: formwork does not read the reports.
+- `:loop {:wait-ms N}` (`FORMWORK_LOOP_WAIT_MS`): how long an edit's hook waits for the load
+  report, when a running process watches the file.
+- `:loop {:stop :report}` (`FORMWORK_LOOP_STOP`): at Stop, tell the agent about a failed load of
+  its own text instead of keeping it working; `:off` says nothing then.
+- None of these runs project code, so none needs `formwork trust`.
+- `formwork doctor` lists the reporting processes of the project and their last load.
+- `FORMWORK_REPORT=off` in the application's environment switches the library off.
+
 ## Environment variables
 
 | variable | effect |
@@ -188,7 +208,10 @@ JVM for a JVM project.
 | `FORMWORK_RUNTIME` | `auto`, `jvm`, `lein`, `bb`, `none` |
 | `FORMWORK_CLJ_KONDO` | a path to clj-kondo, or `none` |
 | `FORMWORK_BB` | the `bb` to use |
-| `FORMWORK_STATE_DIR` | where state is kept |
+| `FORMWORK_STATE_DIR` | where state is kept (also read by `formwork-report`) |
+| `FORMWORK_LOOP` | `off`: do not read the project's reports (experimental) |
+| `FORMWORK_LOOP_WAIT_MS` | the wait after an edit for the project's load report, 0–10000 |
+| `FORMWORK_LOOP_STOP` | `block`, `report`, `off` |
 | `FORMWORK_BIN` | Pi only: the launcher the extension runs instead of its own |
 
 ## Command line
@@ -197,7 +220,8 @@ JVM for a JVM project.
 formwork doctor | config | setup | version
 formwork trust [--remove]           let this project's .formwork.edn switch on automatic verification
 formwork after-edit FILE            check one changed file: repair, new diagnostics
-                                    (--before OLDFILE: its text before the edit; - for stdin)
+                                    (--before OLDFILE: its text before the edit; - for stdin;
+                                    --session ID: the agent session, for the live loop)
 formwork snapshot                   remember all Clojure files (session start)
 formwork after-command              the same check for everything changed since
 formwork verify                     run the tests if files changed since they last ran; report what is new
@@ -249,7 +273,11 @@ formwork mcp                        MCP server (stdio, experimental)
   - the discovery cache;
   - otherwise the clj-kondo cache;
   - what the agent has been told;
-  - the REPL's connection file.
+  - the REPL's connection file;
+  - per agent session, the revisions of the files it changed (the live loop, `loop/`).
+- **Per user**, `~/.cache/formwork/loop/` (the same base directory; mode 0700, files 0600):
+  what the project's processes report through `formwork-report`, one file per process, and
+  which session took which pointer. Deleted seven days after a process ended.
 - **Robustness**: state files are written atomically, and concurrent formwork processes for one
   project take turns. Damaged or unwritable state is ignored, and formwork then works without
   it.

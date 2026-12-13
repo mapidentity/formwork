@@ -4,6 +4,30 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## Experimental: the live loop, Step 0 (branch `loop-step0`)
+
+Not part of the next release, and no version is promised: it is for review
+([docs/loop-design.md](docs/loop-design.md)).
+
+- **formwork-report** (`report/`): a library with no dependencies, for the JVM and Babashka,
+  that a project's development tools call: `load!` around their own load of a file, `batch`,
+  `watching!`, `check!`, `pointed!`, `show!`. It writes bounded EDN lines, one file per process,
+  to `~/.cache/formwork/loop/` ([docs/loop-protocol.md](docs/loop-protocol.md)); it never
+  throws into the project, starts no thread and opens no port.
+- **Load results next to the agent's edit.** When a process of the project watches the edited
+  file, the edit's hook waits up to 2 s for the project's report and says whether the agent's
+  text loaded or failed (with the project's error), matched by content hash, never by time.
+- **Pointers with the developer's next message**: Claude Code and Qwen Code through a new
+  `UserPromptSubmit` hook (in the plugin and the example settings), Pi through
+  `before_agent_start`. Once, to one session, at most the latest 5.
+- **Stop**: a failed load of the agent's own text, in a running process that never loaded it,
+  keeps the agent working once (`:loop {:stop :report}` or `:off` to change).
+- **Pi** passes the session id to every formwork call (`--session`).
+- `formwork doctor` lists the reporting processes; `:loop` settings and `FORMWORK_LOOP*`.
+- **For existing users:** with no reporting process, the agent reads the same and the hooks take
+  the same time (measured); the new prompt hook costs one formwork start per prompt (about
+  80 ms).
+
 ## Unreleased
 
 ### Added

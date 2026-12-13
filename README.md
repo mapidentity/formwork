@@ -167,6 +167,7 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_eval`, `clj_test`: a persistent project REPL with safe reload; tests in a fresh process | `{:tools #{:eval :test}}` | supported |
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
+| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher ([report/README.md](report/README.md)) | experimental, branch `loop-step0` only; [docs/loop-design.md](docs/loop-design.md) |
 
 ## Configuration
 
@@ -244,7 +245,9 @@ bb test                 # unit tests
 bb test:integration     # end to end: real projects, the real launcher, no Java on the PATH,
                         # plus reliability (concurrency, broken state, links, hangs, floods)
 bb test:pi              # the Pi extension through Pi's extension API (needs Node.js and Pi; no model)
+bb test:report          # formwork-report, the project-side library, in Babashka and on the JVM
 bb test/perf/overhead.clj        # formwork's own overhead on small, medium and large projects
+bb test/perf/loop_overhead.clj   # the live loop's overhead in the hooks and in the project's process
 bb --config bb.edn test/quality/runaway_strings.clj [DIR...]   # how well missing quotes are located
 bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's judged repairs, repaired again
 ```
@@ -257,6 +260,8 @@ bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's
   - `src/formwork/`: the core;
   - `resources/formwork/`: code that runs inside a project's process;
   - `adapters/`: harness glue;
+  - `report/`: `formwork-report`, the library a project's development tools call (live loop);
+  - `examples/loop/`: a local patch that makes conj-2026 report, used to test the loop;
   - `commands/`, `hooks/`, `.claude-plugin/`: the Claude Code plugin;
   - `package.json`: the Pi package;
   - `bin/formwork`: the launcher.
