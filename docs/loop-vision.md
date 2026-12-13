@@ -1,8 +1,15 @@
 # formwork in the development loop: where it can lead
 
 Status: **vision, for discussion** (2026-12-13). Nothing here is designed in detail or planned
-beyond step 0 of [nrepl-design.md](nrepl-design.md) (load reports and pointing). This document
-says where those steps lead, which scenarios gain, and in what order the pieces could come.
+beyond step 0 (load reports and pointing, released in 0.4.0), which is designed and built on its own:
+[loop-design.md](loop-design.md), with its wire format in [loop-protocol.md](loop-protocol.md).
+Attaching to the developer's REPL is designed in [nrepl-design.md](nrepl-design.md), not built.
+This document says where those steps lead, which scenarios gain, and in what order the pieces
+could come.
+
+> **Vision** (a direction, not a claim about what works today): formwork brings AI coding agents
+> into Clojure's live development loop, connecting developer intent, source code, runtime state
+> and verifiable feedback.
 Claims are marked as in [DESIGN.md](DESIGN.md): **[measured]**, **[tested]**, **[read]**,
 **[judgment]**, **[hypothesis]**. Most of what follows is judgment and hypothesis. The read facts
 are from `mapidentity/conj-2026` (commit 78d75fc) and `mapidentity/parens-to-production`
@@ -60,7 +67,7 @@ temporal tables. What is rare is all of them in one live process, speaking plain
   (ClojureStorm).
 - **The REPL connects the tools.** The watcher, the tracer and the inspector are namespaces in
   one process, so connecting them is a function call. That is why reporting a load takes three
-  lines in both projects (nrepl-design.md §5).
+  lines in both projects (loop-design.md; the patch for conj-2026 is in `examples/loop`).
 
 ### Why it matters more with an agent
 
@@ -77,7 +84,8 @@ address turns a guess into a lookup **[judgment]**. Two measurements point the s
 ## 3. Scenarios that gain
 
 Each scenario says what happens, what it saves, and what it needs: **exists** (in one of the two
-projects), **designed** (nrepl-design.md) or **new**.
+projects), **designed** (loop-design.md, built as step 0; nrepl-design.md, not built) or
+**new**.
 
 ### 3.1 "Less padding here": shaping the page together
 
@@ -270,9 +278,9 @@ These cut across the scenarios **[judgment]**.
 
 | step | what | needs | measured by |
 |---|---|---|---|
-| 0 | load reports and pointing | nrepl-design.md §10, step 0 | acceptance checks on both projects; the pointing experiment (nrepl-design.md §9) |
+| 0 | load reports and pointing | released in 0.4.0, experimental (loop-design.md) | the conj-2026 runs of loop-design.md §14; the experiments of loop-research-plan.md (arm B, pointing) |
 | 1 | `report/load!` with warnings; the address vocabulary for pointers | the library | warnings left at finish, with and without |
-| 2 | evaluating in the developer's REPL at the `:none` level | nrepl-design.md §10, steps 1–8 | the experiment in nrepl-design.md §9 |
+| 2 | evaluating in the developer's REPL at the `:none` level | nrepl-design.md §10, steps 1–8 | arms C and D of loop-research-plan.md |
 | 3 | runtime findings from the project's tracer | project code; delivery from step 0 | repeated queries and exceptions left at finish |
 | 4 | rendering against a database value: previews, proposals, receipts | project code; step 2 | field reports; the person's time per change |
 | 5 | follow modes; the loop's log | settings the person switches on | field reports |

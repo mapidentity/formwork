@@ -49,7 +49,7 @@ Formwork:
   Execution safeguards: enabled (deadline, bounded printing)
   Agent tools: none
 
-Installation: formwork 0.3.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
+Installation: formwork 0.4.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
   `formwork` on the PATH: none
 
 Status: ready
@@ -86,7 +86,10 @@ formatter's own file. formwork never duplicates them.
           :report #{:broken :suspicious}} ; what is pushed: by kind (default; also :style)
                                         ; or by the project's levels: #{:error :warning}
  :tools  #{:eval :test}                 ; also :outline :replace-form :insert-form
- :runtime :auto}                        ; :jvm | :lein | :bb | :none
+ :runtime :auto                         ; :jvm | :lein | :bb | :none
+ :loop   {:enabled true                 ; read what the project's processes report (experimental)
+          :wait-ms 2000                 ; wait after an edit for the project's load, 0-10000
+          :stop :block}}                ; :block | :report | :off: a failed load at Stop
 ```
 
 Configuration keys may still change before 1.0. A change is listed in the
@@ -177,6 +180,31 @@ JVM for a JVM project.
 - **Nested repositories.** A nested git repository (a submodule, a vendored checkout, a
   worktree inside the project) is another project, and its files are left to it.
 
+## The live loop (experimental)
+
+Experimental, since 0.4.0. When a process of the project reports through the
+`formwork-report` library ([report/README.md](../report/README.md)), formwork tells the agent
+whether the project's own loader loaded its edit, and attaches what the developer pointed at in
+the running application to their next message. With no reporting process nothing changes. The
+design, the rules and their limits: [loop-design.md](loop-design.md).
+
+- `:loop {:enabled false}` or `FORMWORK_LOOP=off`: formwork does not read the reports.
+- `:loop {:wait-ms N}` (`FORMWORK_LOOP_WAIT_MS`): how long an edit's hook waits for the load
+  report, when a running process watches the file.
+- `:loop {:stop :report}` (`FORMWORK_LOOP_STOP`): at Stop, tell the agent about a failed load of
+  its own text instead of keeping it working; `:off` says nothing then.
+- None of these runs project code, so none needs `formwork trust`.
+- `formwork doctor` lists the reporting processes of the project, their last load, and the
+  agent sessions formwork knows of there.
+- `FORMWORK_REPORT=off` in the application's environment switches the library off.
+- **Several agent sessions.** The hooks note each session in a registry the project's tools can
+  read (`report/sessions`), so a tool can let the developer choose where a pointer goes. A
+  pointer without a chosen session goes to a session only when it is the only one; otherwise
+  to none, and the developer is told. Name a session for those tools with
+  `FORMWORK_SESSION_LABEL=…` in the environment you start the harness in (Pi: `pi --name`). The
+  example settings pass `--harness` and add a `SessionEnd` hook; settings copied before need
+  both for the registry to name the harness and to know when a session ended.
+
 ## Environment variables
 
 | variable | effect |
@@ -188,7 +216,11 @@ JVM for a JVM project.
 | `FORMWORK_RUNTIME` | `auto`, `jvm`, `lein`, `bb`, `none` |
 | `FORMWORK_CLJ_KONDO` | a path to clj-kondo, or `none` |
 | `FORMWORK_BB` | the `bb` to use |
-| `FORMWORK_STATE_DIR` | where state is kept |
+| `FORMWORK_STATE_DIR` | where state is kept (also read by `formwork-report`) |
+| `FORMWORK_LOOP` | `off`: do not read the project's reports (experimental) |
+| `FORMWORK_LOOP_WAIT_MS` | the wait after an edit for the project's load report, 0–10000 |
+| `FORMWORK_LOOP_STOP` | `block`, `report`, `off` |
+| `FORMWORK_SESSION_LABEL` | the live loop: a name for this agent session, shown to the project's tools |
 | `FORMWORK_BIN` | Pi only: the launcher the extension runs instead of its own |
 
 ## Command line
@@ -197,7 +229,8 @@ JVM for a JVM project.
 formwork doctor | config | setup | version
 formwork trust [--remove]           let this project's .formwork.edn switch on automatic verification
 formwork after-edit FILE            check one changed file: repair, new diagnostics
-                                    (--before OLDFILE: its text before the edit; - for stdin)
+                                    (--before OLDFILE: its text before the edit; - for stdin;
+                                    --session ID: the agent session, for the live loop)
 formwork snapshot                   remember all Clojure files (session start)
 formwork after-command              the same check for everything changed since
 formwork verify                     run the tests if files changed since they last ran; report what is new
@@ -210,7 +243,8 @@ formwork outline PATH               forms of a file / namespaces of a directory
 formwork replace-form FILE NAME     new code on stdin
 formwork insert-form FILE [--before NAME | --after NAME]
 formwork guard on | off | status    JVM: the guard for every test run of this user
-formwork hook                       Claude-Code-style hook adapter
+formwork hook                       Claude-Code-style hook adapter (--harness NAME, --label TEXT:
+                                    how the live loop's session registry names the session)
 formwork mcp                        MCP server (stdio, experimental)
 ```
 
@@ -249,7 +283,11 @@ formwork mcp                        MCP server (stdio, experimental)
   - the discovery cache;
   - otherwise the clj-kondo cache;
   - what the agent has been told;
-  - the REPL's connection file.
+  - the REPL's connection file;
+  - per agent session, the revisions of the files it changed (the live loop, `loop/`).
+- **Per user**, `~/.cache/formwork/loop/` (the same base directory; mode 0700, files 0600):
+  what the project's processes report through `formwork-report`, one file per process, and
+  which session took which pointer. Deleted seven days after a process ended.
 - **Robustness**: state files are written atomically, and concurrent formwork processes for one
   project take turns. Damaged or unwritable state is ignored, and formwork then works without
   it.

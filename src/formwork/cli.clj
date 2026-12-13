@@ -140,6 +140,70 @@ Common options: --project DIR (default: nearest project root above the current d
   (or (:code opts)                                   ; given directly (MCP server)
       (if-let [f (get opts k)] (slurp f) (slurp *in*))))
 
+;; ------------------------------------------------------------------ live loop (formwork.loop)
+
+(defn- loop-fn
+  "A function of formwork.loop, loaded on first use: a hook where no process of any project
+   reports to formwork never loads it (about 25 ms in Babashka). Whatever goes wrong in the loop
+   (a report file it cannot read, say) is noted on stderr and the step returns nil: the rest of
+   the hook (checks, repairs, verification) never depends on it."
+  [sym]
+  (let [f (requiring-resolve (symbol "formwork.loop" (name sym)))]
+    (fn [& args]
+      (try (apply f args)
+           (catch Exception e
+             (binding [*out* *err*]
+               (println (str "formwork: the live loop skipped a step (" (name sym) "): " (ex-message e))))
+             nil)))))
+
+(defn- loop-present?
+  "Has any process ever reported here? One file-system check, without loading formwork.loop."
+  []
+  (fs/directory? (fs/path (state/base-dir) "loop")))
+
+(defn- loop-settings [root opts]
+  (let [cfg (:config (project/context root opts))]
+    {:enabled (config/value cfg :loop/enabled)
+     :wait-ms (config/value cfg :loop/wait-ms)
+     :stop (config/value cfg :loop/stop)}))
+
+(defn- loop-root
+  "Where the live loop keeps what it knows of an agent session: the project (or monorepo root)
+   the session works in."
+  [opts]
+  (project-root opts))
+
+(defn- loop-on?
+  "Does the live loop concern this call? It needs an agent session (the hook's session id, or
+   --session), a process of the project that reports (one directory listing to find out), and
+   :loop/enabled."
+  [opts]
+  (and (:session opts)
+       (loop-present?)
+       ((loop-fn 'active?) (loop-root opts))
+       (:enabled (loop-settings (loop-root opts) opts))))
+
+(defn- loop-after!
+  "Records `changes` ([{:path :revs}]) and returns what the agent should hear about them, and
+   about anything else that changed since its last hook (formwork.loop/after-change!)."
+  [opts changes]
+  (let [root (loop-root opts)]
+    (if (seq changes)
+      ((loop-fn 'after-change!) root (:session opts) changes (loop-settings root opts))
+      ((loop-fn 'later!) root (:session opts)))))
+
+(defn- register-session!
+  "Notes in the session registry that the session is active (formwork.loop/register!): wherever
+   the loop has been used and is enabled, also before the project's application starts, so that
+   a session opened first still counts when a pointer arrives."
+  [opts]
+  (when (and (:session opts) (loop-present?) (:enabled (loop-settings (loop-root opts) opts)))
+    ((loop-fn 'register!) (:session opts) (loop-root opts)
+                          {:harness (:harness opts)
+                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))})))
+
+(defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
+
 ;; ------------------------------------------------------------------ checks
 
 (defn- state-root
@@ -159,29 +223,51 @@ Common options: --project DIR (default: nearest project root above the current d
     (not (check/clojure-file? file)) {:status :skipped}
     :else
     (let [root (state-root opts file)
+          loop? (loop-on? opts)
+          abs (when loop? ((loop-fn 'canonical) file))
+          agent-hash (when loop? ((loop-fn 'content-hash) abs))
           before (when-let [b (:before opts)] (if (= "-" b) (slurp *in*) (slurp b)))
-          r (project/check-file! root (rel root file) {:before before})]
-      {:status (:status r) :text (:note r) :findings (:findings r)})))
+          r (project/check-file! root (rel root file) {:before before})
+          ;; the agent's text, then what formwork's repair made of it (the same when nothing);
+          ;; nothing when the tool failed or left the file as it was: then the text on disk is
+          ;; not the agent's, and a load of it is not the agent's to hear about
+          change (when (and loop? (not (:unchanged? r)) (not (:tool-failed? opts)))
+                   {:path abs :revs [{:hash agent-hash :by :agent} {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})]
+      {:status (:status r)
+       :text (join-notes (:note r) (when (and change (not (:loop-defer opts))) (loop-after! opts [change])))
+       :findings (:findings r)
+       :loop-changes (when change [change])})))
 
 (defn after-command [[dir] opts]
   ;; `root` is where the session's snapshot is (the project, or a monorepo root); each changed
   ;; file is checked as part of its own module (formwork.project/check-file!)
   (let [root (project-root (cond-> opts dir (assoc :project dir)))
+        loop? (loop-on? opts)
         changed (project/changes! root)
-        results (for [{:keys [path old]} (take 12 changed)
-                      :let [r (project/check-file! root path {:before old})]
-                      :when (:note r)]
-                  {:path path :status (:status r)
-                   :note (case (:status r)
-                           :unreadable (str/replace (:note r) "this file does" (str path " does"))
-                           :repaired (str path ": " (:note r)
-                                          "\n(The command ran before this fix; run it again if it loaded that file.)")
-                           (:note r))})]
+        results (doall
+                 (for [{:keys [path old]} (take 12 changed)
+                       :let [r (project/check-file! root path {:before old})]
+                       :when (:note r)]
+                   {:path path :status (:status r)
+                    :note (case (:status r)
+                            :unreadable (str/replace (:note r) "this file does" (str path " does"))
+                            :repaired (str path ": " (:note r)
+                                           "\n(The command ran before this fix; run it again if it loaded that file.)")
+                            (:note r))}))
+        ;; what the command wrote, then what formwork's repair made of it
+        changes (when loop?
+                  (vec (for [{:keys [path new]} (take 50 changed)
+                             :let [abs ((loop-fn 'canonical) (fs/path root path))]]
+                         ;; found changed after the command: maybe by it, maybe by the developer
+                         {:path abs :revs [{:hash ((loop-fn 'text-hash) new) :by :command}
+                                           {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})))]
     {:status (cond (some #(= :unreadable (:status %)) results) :unreadable
                    (some #(= :repaired (:status %)) results) :repaired
                    :else :ok)
      :changed (mapv :path changed)
-     :text (str/join "\n" (map :note results))}))
+     :loop-changes changes
+     :text (str (join-notes (str/join "\n" (map :note results))
+                            (when (and loop? (not (:loop-defer opts))) (loop-after! opts changes))))}))
 
 (defn snapshot [[dir] opts]
   (let [root (project-root (cond-> opts dir (assoc :project dir)))
@@ -269,13 +355,18 @@ Common options: --project DIR (default: nearest project root above the current d
         (let [w (files/write-source! file before (:text r))]
           (if-not (= :written w)
             {:status :failed :text (str "Nothing was changed: " (if (= :changed w) "the file changed while formwork was editing it." (:error w)))}
-            (let [c (project/check-file! root path {:before before})]
+            (let [c (project/check-file! root path {:before before})
+                  loop-note (when (loop-on? opts)
+                              (let [abs ((loop-fn 'canonical) file)]
+                                (loop-after! opts [{:path abs :revs [{:hash ((loop-fn 'text-hash) (:text r)) :by :agent}
+                                                                     {:hash ((loop-fn 'content-hash) abs) :by :formwork}]}])))]
               {:status (if (= :unreadable (:status c)) :unreadable :ok)
                :text (str/join "\n" (remove nil? [(describe r)
                                                   (when (:repaired? r)
                                                     (str "Unbalanced delimiters in the new code were fixed automatically to match its indentation ("
                                                          (:repair-summary r) ", counted from the first line of the new code)."))
-                                                  (:note c)]))})))))))
+                                                  (:note c)
+                                                  loop-note]))})))))))
 
 (defn replace-form [[file name] opts]
   (if (nil? name)
@@ -604,7 +695,13 @@ Common options: --project DIR (default: nearest project root above the current d
                                             :bb "enabled (deadline, bounded printing)"
                                             :lein "deadline only (no guard inside Leiningen's JVM)"
                                             "not applicable"))
-          (str "  Agent tools: " (let [t (config/value config :tools)] (if (seq t) (str/join ", " (map name (sort t))) "none")))]
+          (str "  Agent tools: " (let [t (config/value config :tools)] (if (seq t) (str/join ", " (map name (sort t))) "none")))
+          (str "  Live loop: " (if (config/value config :loop/enabled)
+                                 (str "enabled (wait " (config/value config :loop/wait-ms) " ms after an edit; at Stop: "
+                                      (name (config/value config :loop/stop)) ")")
+                                 "disabled")
+               " (" (src :loop/enabled) ")")]
+         ((loop-fn 'doctor-lines) root)
          (when (seq (config/ambiguities inventory))
            (concat ["" "Decided by rule:"] (map #(str "  " %) (config/ambiguities inventory))))
          (when (seq (:docs inventory))
@@ -688,6 +785,12 @@ Common options: --project DIR (default: nearest project root above the current d
                       (cond-> (assoc r :path path)
                         (not= :written w) (assoc :formatted [] :skipped [] :not-written (if (= :changed w) "the file changed while formwork formatted it" (:error w)))))
                     (assoc r :path path)))
+                results (doall results)
+                _ (when (loop-on? opts)
+                    (doseq [{:keys [path formatted not-written]} results
+                            :when (and (seq formatted) (not not-written))
+                            :let [abs ((loop-fn 'canonical) (fs/path root path))]]
+                      ((loop-fn 'record!) (loop-root opts) (:session opts) abs [{:hash ((loop-fn 'content-hash) abs) :by :formwork}])))
                 lines (for [{:keys [path formatted skipped unreadable not-written]} results
                             :when (or unreadable not-written (seq formatted) (seq skipped))]
                         (str path ": "
@@ -854,8 +957,18 @@ Common options: --project DIR (default: nearest project root above the current d
                          exits non-zero is a *failure* event in some harnesses, and it may
                          have changed files all the same
      PostToolBatch       run the tests if files changed (verification after the last tool call)
-     Stop                the same, and keep the agent working when they fail or when a file it
-                         changed does not read
+     UserPromptSubmit    the developer's message: attach what the developer pointed at or shared
+                         through the project's tools (formwork.loop), and what the project's
+                         loader reported since the agent's last hook
+     Stop                the same, and keep the agent working when they fail, when a file it
+                         changed does not read, or when the project's loader failed on its text
+     SessionEnd          note in the live loop's session registry that the session ended
+
+   `--harness NAME` (and FORMWORK_SESSION_LABEL, or `--label`) say how the session registry names
+   the session to the project's tools.
+
+   With a process of the project reporting (formwork-report), the edit hooks also wait briefly
+   for the project's own load of what the agent changed, and say how it went (formwork.loop).
 
    Options: :verify — \"batch\" (default: on PostToolBatch and Stop), \"each\" (also after every
    tool call, for harnesses without PostToolBatch), \"off\". :batch-budget S — the harness waits
@@ -869,8 +982,12 @@ Common options: --project DIR (default: nearest project root above the current d
         file (when-not (str/starts-with? (str (:tool_name event)) "mcp__")
                (some #(when (string? %) %) [(:file_path input) (:path input) (:filePath input)]))
         command (when (string? (:command input)) (:command input))
-        opts (cond-> opts (not (:project opts)) (assoc :project (str (project/root cwd))))
+        sid (or (some-> (:session_id event) str not-empty) (:session opts))
+        opts (cond-> opts
+               (not (:project opts)) (assoc :project (str (project/root cwd)))
+               sid (assoc :session sid))
         root (project-root opts)
+        loop? (delay (loop-on? opts))
         mode (delay (name (config/value (:config (project/context root opts)) :verify/auto)))
         budget (:batch-budget opts)
         verify! (fn [between-calls?]
@@ -894,35 +1011,59 @@ Common options: --project DIR (default: nearest project root above the current d
       :else
       (case event-name
         "SessionStart" (do (project/snapshot! root)
+                           (when (loop-present?) ((loop-fn 'cleanup!) (loop-root opts)))
+                           (register-session! opts)
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
-        (let [note (if (and file (check/clojure-file? file) (fs/exists? (fs/path cwd file)))
-                     (:text (after-edit [(str (fs/path cwd file))] opts))
-                     (cond-> (str (:text (after-command nil opts)))
-                       (not command) (str/replace ran-before-fix "")))]
+        (let [edited? (and file (check/clojure-file? file) (fs/exists? (fs/path cwd file)))
+              ;; the loop waits after formatting, for the text as formwork leaves it
+              r (if edited?
+                  (after-edit [(str (fs/path cwd file))]
+                              (assoc opts :loop-defer true :tool-failed? (= "PostToolUseFailure" event-name)))
+                  (after-command nil (assoc opts :loop-defer true)))
+              note (if edited? (:text r) (cond-> (str (:text r)) (not command) (str/replace ran-before-fix "")))
+              formatted (when file (auto-format! root opts :edit [(str (fs/path cwd file))]))
+              loop-note (when @loop?
+                          (loop-after! opts (for [{:keys [path revs]} (:loop-changes r)]
+                                              {:path path :revs (conj revs {:hash ((loop-fn 'content-hash) path) :by :formwork})})))]
           (when command
             (remember-seen-run! root (str/join "\n" (concat (strings (:tool_response event)) (strings (:error event)))) command))
           (context note
-            (when file (auto-format! root opts :edit [(str (fs/path cwd file))]))
+            formatted
+            loop-note
             (when (= "each" @mode) (:text (verify! true)))))
+        "UserPromptSubmit" (do (register-session! opts)
+                               (when @loop?
+                                 (let [{c :context notice :notice} ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))]
+                                   (not-empty (cond-> (or (context c) {})
+                                                notice (assoc :systemMessage notice))))))
+        "SessionEnd" (do (when (and sid (loop-present?))
+                           ((loop-fn 'register!) sid (loop-root opts) {:ended? true}))
+                         nil)
         "PostToolBatch" (context (auto-format! root opts :batch nil)
                           (:text (verify! true)))
         ;; formatting belongs to every finish; keeping the agent working, only to the first
         ;; stop in a row (the harness says when it is already continuing because of a stop hook)
         "Stop" (do
                  (auto-format! root opts :finish nil)
+                 (register-session! opts)
                  (when-not (:stop_hook_active event)
                    (let [r (or (verify! false)
                                ;; without automatic verification, still: does every changed file read?
-                               (when-let [u (seq (unreadable-changes root))] {:status :skipped :unreadable u}))]
+                               (when-let [u (seq (unreadable-changes root))] {:status :skipped :unreadable u}))
+                         ;; the project's loader failed on the agent's own text (formwork.loop)
+                         l (when @loop? ((loop-fn 'stop!) (loop-root opts) sid (loop-settings (loop-root opts) opts)))
+                         reasons (remove nil?
+                                         [(when (= :failed (:status r)) (:text r))
+                                          (when (seq (:unreadable r))
+                                            (str (str/join "\n" (for [[rel message] (:unreadable r)]
+                                                                  (str rel " does not read as Clojure — " message)))
+                                                 "\nThe tests were not run."))
+                                          (:block l)])]
                      (cond
-                       (= :failed (:status r)) {:decision "block" :reason (:text r)}
-                       (seq (:unreadable r))
-                       {:decision "block"
-                        :reason (str (str/join "\n" (for [[rel message] (:unreadable r)]
-                                                      (str rel " does not read as Clojure — " message)))
-                                     "\nThe tests were not run.")}))))
+                       (seq reasons) {:decision "block" :reason (str/join "\n\n" reasons)}
+                       (:report l) {:systemMessage (str "formwork: " (:report l))}))))
         nil))))
 
 (def commands

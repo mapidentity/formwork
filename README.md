@@ -6,7 +6,12 @@ agents with automatic Clojure syntax repair, project-aware diagnostics, and boun
 > *Formwork*: the temporary mould that holds concrete in shape while it sets. Here: the tooling
 > that holds forms in shape while a model writes them.
 
-**Version 0.3.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Where it is going**: formwork brings AI coding agents into Clojure's live development loop,
+connecting developer intent, source code, runtime state and verifiable feedback. 0.4.0 takes
+the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
+in this README works without it.
+
+**Version 0.4.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -50,7 +55,7 @@ You need **[Babashka](https://babashka.org)** (tested with 1.13.231; older versi
 ```sh
 pi install git:github.com/mapidentity/formwork            # for you
 pi install -l git:github.com/mapidentity/formwork         # for this project only (.pi/settings.json)
-pi install git:github.com/mapidentity/formwork@v0.3.0     # pinned to a release
+pi install git:github.com/mapidentity/formwork@v0.4.0     # pinned to a release
 ```
 
 | | |
@@ -73,7 +78,7 @@ Inside Claude Code: `/plugin marketplace add mapidentity/formwork`, then
 | | |
 |---|---|
 | update | `claude plugin marketplace update formwork`, then `claude plugin update formwork@formwork`. Updates arrive with each release (a new version number) |
-| pin | `claude plugin marketplace add mapidentity/formwork#v0.3.0` |
+| pin | `claude plugin marketplace add mapidentity/formwork#v0.4.0` |
 | uninstall | `claude plugin uninstall formwork@formwork`, then `claude plugin marketplace remove formwork` |
 | commands | `/formwork:doctor`, `/formwork:setup`, `/formwork:trust`. While the plugin is enabled, `formwork` is also a command in the agent's shell, unless another `formwork` comes first on your `PATH` (`doctor` tells you) |
 
@@ -84,7 +89,7 @@ git clone https://github.com/mapidentity/formwork
 ln -s "$PWD/formwork/bin/formwork" ~/.local/bin/formwork
 ```
 
-Update with `git pull`, pin with `git checkout v0.3.0`, and uninstall by removing the link and
+Update with `git pull`, pin with `git checkout v0.4.0`, and uninstall by removing the link and
 the clone. For Qwen Code, Codex CLI and other hook-based harnesses, MCP, or any other harness,
 see [docs/configuration.md](docs/configuration.md#command-line).
 
@@ -167,6 +172,49 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_eval`, `clj_test`: a persistent project REPL with safe reload; tests in a fresh process | `{:tools #{:eval :test}}` | supported |
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
+| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher (below) | experimental, since 0.4.0; with no reporting process nothing changes |
+
+### The live loop (experimental)
+
+Your project keeps loading its own code, with its own watcher. A small library in your
+development alias, `formwork-report`, writes down what that watcher and your tools observed, and
+formwork's hooks carry it into the agent's turn. What 0.4.0 does:
+
+- **Load results from your loader**: after the agent's edit, whether your running application
+  loaded exactly that text or failed to (with your compiler's message and position), matched by
+  content hash ("source revision identity"), never by time or file name.
+- **Pointing**: your inspector, editor command or REPL names a place (`file:line:col`, a var, a
+  namespace: shared addresses), and it arrives with your next message to the agent.
+- **Several agents**: formwork keeps a registry of the agent sessions on the project; with more
+  than one, your tool lets you choose, and a pointer without a destination goes to none.
+- **Runtime observations reach the agent without being asked for**: next to the edit, or at the
+  next hook when they come late.
+- **Stop**: a failed load of the agent's own edit keeps the agent working once; nothing that
+  formwork cannot attribute to the agent ever blocks it.
+
+It is in your development alias only; your application and its production classpath never
+see it. It is a git dependency at formwork's release tag, with no package of its own:
+
+```clojure
+;; deps.edn
+{:aliases
+ {:dev {:extra-deps {io.github.mapidentity/formwork-report
+                     {:git/url "https://github.com/mapidentity/formwork.git"
+                      :git/tag "v0.4.0"
+                      :git/sha "SHA"      ; the 7 characters given in the v0.4.0 release notes
+                      :deps/root "report"}}}}}
+```
+
+Then three calls in your watcher, and one in your inspector for pointing:
+[report/README.md](report/README.md). Projects that do not do this see no change, apart from one
+hook per prompt (about 80 ms, measured).
+
+These capabilities are demonstrated (scripted runs in two real projects, and one run with two
+real agents), not shown to make agents more accurate or developers faster: that is not
+measured yet ([docs/loop-research-plan.md](docs/loop-research-plan.md)). A successful load says
+the text loaded, not that the change works or that a fresh process would load it. formwork does
+not connect to your application's nREPL in this release. Design and limits:
+[docs/loop-design.md](docs/loop-design.md).
 
 ## Configuration
 
@@ -210,8 +258,8 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 
 | platform | status |
 |---|---|
-| Linux (x86-64) | tested: unit and end-to-end tests, locally and in CI; Pi 1.9.1 and Claude Code 2.1.346 installed from GitHub and run with a local model |
-| macOS (Apple silicon) | unit and end-to-end tests pass in CI (GitHub's `macos-latest` runner); Pi and Claude Code not tried there |
+| Linux (x86-64) | tested: unit, end-to-end and library tests, locally and in CI; Pi 1.9.1 and Claude Code 2.1.346 installed from GitHub and run with a local model; the live loop in the interactive interfaces of Claude Code, Pi and Qwen Code 0.29.9 |
+| macOS (Apple silicon) | unit, end-to-end and library tests pass in CI (GitHub's `macos-latest` runner); no harness tried there |
 | Windows, WSL | expected to behave as Linux; not tested |
 | Windows, native | not supported in this release |
 
@@ -244,7 +292,9 @@ bb test                 # unit tests
 bb test:integration     # end to end: real projects, the real launcher, no Java on the PATH,
                         # plus reliability (concurrency, broken state, links, hangs, floods)
 bb test:pi              # the Pi extension through Pi's extension API (needs Node.js and Pi; no model)
+bb test:report          # formwork-report in Babashka and on the JVM, then as a git dependency
 bb test/perf/overhead.clj        # formwork's own overhead on small, medium and large projects
+bb test/perf/loop_overhead.clj   # the live loop's overhead in the hooks and in the project's process
 bb --config bb.edn test/quality/runaway_strings.clj [DIR...]   # how well missing quotes are located
 bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's judged repairs, repaired again
 ```
@@ -257,6 +307,9 @@ bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's
   - `src/formwork/`: the core;
   - `resources/formwork/`: code that runs inside a project's process;
   - `adapters/`: harness glue;
+  - `report/`: `formwork-report`, the library a project's development tools call (live loop);
+  - `examples/loop/`: local patches that make conj-2026 and parens-to-production report, with
+    the scripted runs used to test the loop;
   - `commands/`, `hooks/`, `.claude-plugin/`: the Claude Code plugin;
   - `package.json`: the Pi package;
   - `bin/formwork`: the launcher.

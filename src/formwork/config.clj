@@ -27,7 +27,10 @@
                 :auto :off}                  ; off | edit | batch | finish
       :verify  {:auto :off}                 ; off | batch | each
       :lint    {:enabled true :report #{:broken :suspicious}}  ; or by level: #{:error :warning}
-      :tools   []}                          ; extra agent tools: eval test outline replace-form insert-form"
+      :tools   []                           ; extra agent tools: eval test outline replace-form insert-form
+      :loop    {:enabled true               ; read what the project's own tools report (formwork-report)
+                :wait-ms 2000               ; after an edit: wait this long for the project's load report
+                :stop :block}}              ; block | report | off: a failed load of the agent's text at Stop"
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -40,7 +43,10 @@
    :verify/auto :off
    :lint/enabled true
    :lint/report #{:broken :suspicious}
-   :tools #{}})
+   :tools #{}
+   :loop/enabled true
+   :loop/wait-ms 2000
+   :loop/stop :block})
 
 (def needs-trust
   "Settings that make formwork run project code automatically (see the namespace doc)."
@@ -105,7 +111,10 @@
                                                           (cond (true? v) :batch (false? v) :off :else (kw v))))
       (contains? (:lint m) :enabled) (assoc :lint/enabled (boolean (get-in m [:lint :enabled])))
       (contains? (:lint m) :report) (assoc :lint/report (set (map kw (get-in m [:lint :report]))))
-      (contains? m :tools) (assoc :tools (set (map kw (words (:tools m))))))))
+      (contains? m :tools) (assoc :tools (set (map kw (words (:tools m)))))
+      (contains? (:loop m) :enabled) (assoc :loop/enabled (boolean (get-in m [:loop :enabled])))
+      (integer? (get-in m [:loop :wait-ms])) (assoc :loop/wait-ms (max 0 (min 10000 (get-in m [:loop :wait-ms]))))
+      (#{:block :report :off} (kw (get-in m [:loop :stop]))) (assoc :loop/stop (kw (get-in m [:loop :stop]))))))
 
 (defn- from-invocation
   "Command-line options (parsed, keyword keys) and FORMWORK_* environment variables; options win."
@@ -120,7 +129,10 @@
       (pick :format-auto "FORMWORK_FORMAT_AUTO") (assoc :format/auto (kw (pick :format-auto "FORMWORK_FORMAT_AUTO")))
       (pick :tools "FORMWORK_TOOLS") (assoc :tools (set (keep #(when-not (= "none" %) (kw %))
                                                              (words (pick :tools "FORMWORK_TOOLS")))))
-      (= "none" (env "FORMWORK_CLJ_KONDO")) (assoc :lint/enabled false))))
+      (= "none" (env "FORMWORK_CLJ_KONDO")) (assoc :lint/enabled false)
+      (env "FORMWORK_LOOP") (assoc :loop/enabled (not (#{"off" "false" "0" "no"} (str/lower-case (env "FORMWORK_LOOP")))))
+      (some-> (env "FORMWORK_LOOP_WAIT_MS") parse-long) (assoc :loop/wait-ms (max 0 (min 10000 (parse-long (env "FORMWORK_LOOP_WAIT_MS")))))
+      (#{:block :report :off} (kw (env "FORMWORK_LOOP_STOP"))) (assoc :loop/stop (kw (env "FORMWORK_LOOP_STOP"))))))
 
 (defn- from-project
   "What the project's own tooling says, as far as it concerns formwork's settings."

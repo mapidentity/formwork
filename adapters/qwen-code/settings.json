@@ -3,7 +3,11 @@
   "hooks": {
     "SessionStart": [
       { "hooks": [ { "type": "command", "name": "formwork-session-start",
-                     "command": "formwork hook", "timeout": 60 } ] }
+                     "command": "formwork hook --harness qwen-code", "timeout": 60 } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "name": "formwork-prompt",
+                     "command": "formwork hook --harness qwen-code", "timeout": 30 } ] }
     ],
     "PostToolUse": [
       { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
@@ -21,7 +25,11 @@
     ],
     "Stop": [
       { "hooks": [ { "type": "command", "name": "formwork-stop",
-                     "command": "formwork hook", "timeout": 120 } ] }
+                     "command": "formwork hook --harness qwen-code", "timeout": 120 } ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [ { "type": "command", "name": "formwork-session-end",
+                     "command": "formwork hook", "timeout": 30 } ] }
     ]
   }
 }

@@ -1,15 +1,16 @@
 // The Pi extension, driven through Pi's extension API with a stand-in for Pi (no model, no Pi
 // process): which handlers it registers, what it appends to tool results, what it does before
 // the agent stops, where it is active (a project, a monorepo root, elsewhere only edited Clojure
-// files), how it behaves when Babashka is missing or disappears, and that settings changed
-// during a session apply.
+// files), how it behaves when Babashka is missing or disappears, that settings changed
+// during a session apply, and the live loop (a stand-in watcher reporting through
+// formwork-report: load results after an edit, pointers with the next prompt, Stop).
 //
 //   node test/pi/extension_test.mjs            (bb on PATH; Pi installed globally with npm)
 //   PI_PACKAGE=/path/to/pi-coding-agent node test/pi/extension_test.mjs
 //
 // Loads the extension the way Pi does (jiti, with Pi's typebox). Skips when Pi is not found.
-import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -73,6 +74,7 @@ if (!scenario) {
 		run("outside-a-project", plain);
 		copyFileSync(bb, join(tmp, "bb-copy"));
 		run("bb-disappears", project, { FORMWORK_BB: join(tmp, "bb-copy") });
+		run("live-loop", project);
 		console.log("Pi extension: all scenarios pass");
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
@@ -96,7 +98,13 @@ const pi = {
 	registerCommand: (name, c) => (commands[name] = c),
 	sendMessage: (m) => messages.push(m.content),
 };
-const ctx = { cwd: process.cwd(), hasUI: true, ui: { notify: (m, t) => notes.push(`${t}: ${m}`) }, signal: undefined };
+const ctx = {
+	cwd: process.cwd(),
+	hasUI: true,
+	ui: { notify: (m, t) => notes.push(`${t}: ${m}`) },
+	signal: undefined,
+	sessionManager: { getSessionId: () => "pi-session-1" },
+};
 const mod = await createJiti(import.meta.url, { alias: { typebox: piRequire.resolve("typebox") } }).import(ext);
 (mod.default ?? mod)(pi);
 
@@ -220,6 +228,51 @@ switch (scenario) {
 		assert.match(note, /line 6: added `\)`/, "an edited Clojure file is still checked");
 		if (kondo) assert.doesNotMatch(note, /unused binding/, "against its text before the edit: an old warning is not new");
 		assert.equal(await toolTurn("bash", { command: "ls" }, "2"), "", "nothing else runs");
+		break;
+	}
+
+	case "live-loop": {
+		// the project's own watcher: a Babashka process that loads changed files and reports
+		const home = join(dirname(ext), "..", "..");
+		const reportSrc = join(home, "report", "src");
+		const loopDir = join(process.env.FORMWORK_STATE_DIR, "loop");
+		const watcher = spawn("bb", ["-cp", `src:${reportSrc}`, join(home, "test", "loop", "watcher.clj")], { stdio: "ignore" });
+		try {
+			for (let i = 0; ; i++) {
+				const headers = existsSync(loopDir) ? readdirSync(loopDir).filter((f) => f.endsWith(".runtime.edn")) : [];
+				if (headers.some((h) => readFileSync(join(loopDir, h), "utf8").includes(":watching"))) break;
+				if (i > 200) throw new Error("the watcher did not start");
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			await fire("session_start", {});
+			const failed = await editTurn(core, "1", () => write("(plus a b))"));
+			assert.match(failed, /failed to load src\/demo\/core\.clj as you left it/, "the project's loader result, next to the edit");
+			assert.match(failed, /Unable to resolve symbol: plus/);
+			// the developer points at a place, from the project's own tool
+			execFileSync("bb", ["-cp", reportSrc, "-e",
+				"(require '[formwork.report :as r]) (r/pointed! {:file {:path \"src/demo/core.clj\" :line 4 :col 3}} {:via \"inspector\"})"]);
+			assert.equal(await fire("before_agent_start", { messageType: "custom", prompt: "x" }), undefined, "not with a message an extension sends");
+			const next = await fire("before_agent_start", { messageType: "user", prompt: "fix this" });
+			assert.equal(next?.message?.customType, "formwork");
+			assert.match(next.message.content, /src\/demo\/core\.clj:4:3, inside \(defn add …\)/, "with the user's next prompt");
+			assert.equal(await fire("before_agent_start", { messageType: "user", prompt: "again" }), undefined, "once");
+			const stop = await fire("agent_before_settle", { entries: [] });
+			assert.equal(stop?.continue, true, "a failed load of the agent's own text: keep working, once");
+			assert.match(stop.entries[0].content, /failed to load src\/demo\/core\.clj/);
+			assert.equal(await fire("agent_before_settle", { entries: [] }), undefined, "not again in a row");
+			await fire("agent_settled", { aborted: false });
+			assert.match(await editTurn(core, "2", () => write("(+ a b))")), /loaded src\/demo\/core\.clj as you left it/);
+			assert.equal(await fire("agent_before_settle", { entries: [] }), undefined, "fixed: the agent stops");
+			// the session registry: noted at the start as a Pi session; a reload does not end it, quitting does
+			const entry = join(loopDir, "sessions", "pi-session-1.edn");
+			assert.match(readFileSync(entry, "utf8"), /:harness "pi"/, "the project's tools can see this session");
+			await fire("session_shutdown", { reason: "reload" });
+			assert.doesNotMatch(readFileSync(entry, "utf8"), /:ended-at/, "a reload is not the end");
+			await fire("session_shutdown", { reason: "quit" });
+			assert.match(readFileSync(entry, "utf8"), /:ended-at/, "quitting ends it");
+		} finally {
+			watcher.kill();
+		}
 		break;
 	}
 

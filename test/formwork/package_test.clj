@@ -15,7 +15,9 @@
     (is (re-matches #"\d+\.\d+\.\d+" cli/version))
     (testing "the Pi package, the Claude Code plugin and formwork report the same version"
       (is (= cli/version (:version pkg)))
-      (is (= cli/version (:version plugin))))))
+      (is (= cli/version (:version plugin))))
+    (testing "formwork-report has no version of its own: it is the release's"
+      (is (= cli/version @(requiring-resolve 'formwork.report/version))))))
 
 (deftest one-description
   (testing "the README's first paragraph is the description in every manifest (RELEASING.md)"

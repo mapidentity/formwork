@@ -478,8 +478,8 @@ documented apart.
 | environment | one nobody else works in while it runs: a checkout, the managed REPL formwork starts | the person's, while they work in it: their REPL, watcher, editor and running application |
 | loading changed code | formwork's managed REPL reloads it (its measured use: nrepl-design.md, Appendix B) | the project's own tools; formwork never loads |
 | goal | correct code in fewer turns and tokens, fewer unreadable files | a shorter cycle from what the person wants to a change that works in their running application, without breaking what they are doing |
-| measured by | tasks with hidden tests; field reports | acceptance checks on real projects (conj-2026); field reports; the experiment in nrepl-design.md §9 |
-| open work | what small models still get wrong after the 0.3.0 changes above | nrepl-design.md: load reports, pointing, the developer's REPL |
+| measured by | tasks with hidden tests; field reports | real runs on real projects (conj-2026, loop-design.md §14); field reports; the experiments of loop-research-plan.md |
+| open work | what small models still get wrong after the 0.3.0 changes above | after Step 0 (0.4.0: load reports, pointing, choosing a session): attaching to the developer's REPL with explicit authorization (nrepl-design.md) |
 
 Both use the checks after each edit (repair, clj-kondo findings, nesting notes, formatting),
 verification, configuration and trust; a change there is checked against both. When an agent in
@@ -490,11 +490,22 @@ returns a change (nrepl-design.md, Open decision 17).
 
 - A REPL that is the project's running process (nREPL), not a second one formwork starts. A design
   for the development flow is proposed for review in [nrepl-design.md](nrepl-design.md)
-  (2026-12-13; not implemented). It narrows the first idea noted here. formwork never loads
-  project files into the developer's REPL: that is the job of the project's own tools. Instead,
-  an optional development dependency lets the project's loader report what it loaded and what
-  failed, and formwork's hooks bring the report to the agent next to the edit that caused it (and
-  keep it working at Stop while such a load fails). The same dependency lets the developer point
-  the agent at code or a value in the running application, attached to their next message. By
-  default the agent works in its own namespace; a project setting can let it load files itself.
-  Where this can lead, with the scenarios that gain: [loop-vision.md](loop-vision.md).
+  (2026-12-13, revised after review; not implemented). It narrows the first idea noted here.
+  formwork never loads project files into the developer's REPL: that is the job of the
+  project's own tools.
+- **Step 0 of the live loop, built without any connection** (0.4.0, experimental): [loop-design.md](loop-design.md), wire format in
+  [loop-protocol.md](loop-protocol.md), security and reliability review in
+  [loop-security-review.md](loop-security-review.md). An optional development library, `formwork-report`
+  (`report/`), lets the project's loader report which text of a file it loaded, by content hash,
+  and whether it failed. formwork's hooks match that to the agent's own edits and say "loaded"
+  or "failed to load: …" next to the edit, and keep the agent working once at Stop while its own
+  text fails to load. The same library lets the developer point at code or share a value from
+  the running application, attached to their next message, once, to one session: the one the
+  developer chose in the project's own tool when several work on the project (a small registry
+  of sessions; with several and no choice, none). With no reporting process nothing changes but
+  one hook per prompt (measured: loop-design.md §12). Tested in Claude Code, Pi and Qwen Code, on conj-2026 and
+  parens-to-production with their own inspectors in a real browser, and with two real agents at
+  once (loop-design.md §13, §14); a successful load is evidence of loading, not of correctness
+  (loop-design.md §4). Its value is not measured, and the experiments to measure it are planned
+  in [loop-research-plan.md](loop-research-plan.md). Where this can lead:
+  [loop-vision.md](loop-vision.md).

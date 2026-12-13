@@ -24,6 +24,7 @@ public issue.
 | `formwork snapshot --deps`, REPL start | on request | **yes** for Leiningen (`project.clj` is a program) and for dependency resolution (`clojure -Spath`, `bb`), which may download | the caller |
 | `formwork guard on` | on request | no; adds one dependency to your `~/.clojure/deps.edn` (its guard files live in `~/.local/share/formwork`), so your own JVM test runs get the deadline and short reports; `formwork guard off` removes it | you |
 | `formwork setup` | on request | no; downloads clj-kondo (Babashka's pod registry, GitHub) and the formatter library (Clojars, Maven Central) | you |
+| reading the project's load reports and pointers (the live loop; experimental, since 0.4.0) | on, but inert until a process of the project reports through `formwork-report` | no: formwork reads files the project's process wrote and runs nothing there | you, by adding `formwork-report` to your development alias; off with `FORMWORK_LOOP=off` |
 
 Discovering a project's commands (bb tasks, `deps.edn` aliases, `Makefile` targets,
 `package.json` scripts) only *reads* files. A discovered command runs only for its purpose
@@ -48,6 +49,38 @@ permission rules apply as for any other command. The Claude Code commands `/form
   (submodules, vendored checkouts) alone. A file the agent edited through a link is repaired
   where the link points, as the agent's own edit was.
 - A repair or formatted form is written only if the file still holds the text that was checked.
+
+## The live loop's reports (experimental)
+
+A process of the project that uses `formwork-report` writes what it loaded and what the
+developer pointed at into `~/.cache/formwork/loop/`. The design is in
+[docs/loop-design.md](docs/loop-design.md) §8; in short:
+- **Who can write reports:** any process of your user, as any of them can write your files. The
+  directory is 0700 and the files 0600; formwork ignores files and directories that another user
+  owns, that others may write to, or that are symbolic links. These permissions keep other users
+  out; they say nothing about whether a report is true. formwork treats every report as an
+  untrusted observation, and the mechanism is not a sandbox.
+- **Scope:** a report reaches a session only when the reporting process's directory and the
+  session's root are the same or nested; an address outside the session's repository is
+  dropped; a pointer goes to one session, once.
+- **Reports authorize nothing.** They never run code, change a setting or extend a permission.
+  The one effect on the agent is that a failed load of its own text keeps it working once at
+  Stop, and only when the failure is attributable: the text the agent's edit tool wrote, a
+  running process known to be the one that reported (process id and start time), and a complete
+  history. Changes found after a shell command, uncertain processes and unknown load statuses
+  never block.
+- **Reliability:** a malformed or oversized report is skipped and never stops formwork's other
+  work; reports of a process that has ended, or of an earlier text, are never taken as evidence
+  about the current one; the files kept are bounded (512 KB per process, deleted seven days
+  after it ended).
+- **Fabricated or hostile content:** text from a report reaches the model quoted, cut to a
+  bound and introduced as data, not instructions. A repository's code that you run can write
+  misleading reports, as it can do anything else as you; it cannot do so through its files.
+- **Sensitive values:** the library collects nothing on its own: no environment, request data,
+  `ex-data` or arguments; errors carry class, message and position. A value reaches the agent
+  only when you share it with `show!`, and from there whatever model the agent uses: a cloud
+  provider's, unless it runs locally. Share development data only.
+- The review of 2026-12-13 and the release review: [docs/loop-security-review.md](docs/loop-security-review.md).
 
 ## Environment and credentials
 

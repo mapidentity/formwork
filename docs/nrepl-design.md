@@ -1,8 +1,52 @@
 # formwork and the project's own nREPL: design
 
-Status: **proposed, for review** (2026-12-13). Nothing here is implemented. Every default stays
-as it is: the `clj_eval` tool is off, and when it is switched on it evaluates in a process formwork
-starts. Claims are marked as in [DESIGN.md](DESIGN.md): **[measured]** (research report),
+Status: **proposed** (2026-12-13; revised after two reviews the same day). Attaching is not
+implemented, and is not part of Step 0 or 0.4.0; it is the next phase. Every default stays as it is: the `clj_eval`
+tool is off, and when it is switched on it evaluates in a process formwork starts.
+
+**Policies adopted in the second review** (these are decided; the rest of the document follows
+them):
+1. **Discovery does not authorize evaluation.** A port file, a `.nrepl-port` or a listener found
+   on the machine is never enough (§6, rule 1).
+2. **Authorization is explicit and scoped** to the session root, the port file and the runtime
+   identity the person was shown (§4).
+3. **Authorization is revocable:** `formwork attach --off` withdraws it at once; the next call
+   finds no grant.
+4. **Seven days at most.** A grant lapses seven days after it was given, however much it is used
+   (a maximum lifetime, not an idle timeout), and earlier when withdrawn.
+5. **A changed runtime identity invalidates the grant.** It is withdrawn, not suspended, and the
+   person is asked again.
+6. **No automatic restart following by default.** Following a restart without asking is an
+   experimental opt-in, Linux only (`--follow-restarts`, §4, with its limits).
+7. **No silent fallback to another runtime**: not to another REPL at the same port, not to the
+   managed REPL. A call without a usable grant fails and says why (Open decision 3).
+8. **Lifecycle-changing operations need a separate, explicit authorization**, given and
+   withdrawn on its own (`formwork attach --allow-lifecycle`, `--allow-lifecycle off`), never by
+   a project file (§5).
+9. **Attached evaluation is never described as read-only** (§5).
+10. **Separate agent namespaces do not isolate application state** (§5).
+11. **formwork never terminates a developer-owned JVM**, nor signals or restarts it (§7).
+12. **When the runtime identity cannot be established reliably, approval is renewed:** a process
+    whose identity rests only on what it says about itself (macOS, a tunnel, a server that does
+    not evaluate the identity expression) is used only with a grant made for that very process,
+    and any change asks again (§4).
+
+**Revised after review:**
+- The project-side half that needs no connection, load reports and pointing ("Step 0"), is
+  designed anew and implemented on its own: [loop-design.md](loop-design.md),
+  [loop-protocol.md](loop-protocol.md). §5's description of it is replaced by a summary.
+- Discovery never authorizes, and a grant is tied to a runtime identity that is checked at every
+  call and renewed when the runtime changes (§4, §6).
+- Loopback only; remote REPLs through a tunnel the developer sets up (§6).
+- Lifecycle operations (refresh, reset, dependency changes) need the developer's authorization;
+  this reverses the earlier recommendation of Open decision 6 (§5).
+- A scratch namespace per agent session, with its lifecycle and cleanup, and what it does not
+  isolate (§5).
+- What a deadline or interrupt can and cannot stop, per runtime owner; formwork never
+  terminates the developer's JVM (§7).
+- Attached evaluation is never called read-only: nothing enforces that.
+
+Claims are marked as in [DESIGN.md](DESIGN.md): **[measured]** (research report),
 **[tested]** (here: a scripted probe against real servers on 2026-12-13, Appendix A),
 **[read]** (in another project's source, at the version named), **[judgment]**, **[hypothesis]**.
 
@@ -22,6 +66,35 @@ about the second. Nothing here changes the first: the managed REPL keeps its aut
 whose benefit was measured there (Appendix B). Earlier revisions of this document mixed the two:
 the evidence for reloading came from the worker, the reasons against it from the developer's REPL.
 
+## Lessons from Step 0's interactive use (0.4.0 release)
+
+From run 11 of [loop-design.md §14](loop-design.md#14-results) (Claude Code, Pi and Qwen Code in
+their interactive interfaces, one project, one application, the local model) and the release
+review. Each is **[judgment]** from one round of use, to be weighed when attaching is built:
+
+1. **Restarts are ordinary.** The developer stopped and started the application mid-session;
+   formwork correctly said the new process's state was not known. A grant tied to runtime
+   identity (policy 5) will lapse as often as the developer restarts, so re-granting must be one
+   cheap, explicit step, never an automatic follow.
+2. **Several agents share one runtime.** With two or three agents open on one project, the
+   pointer had to name its destination, and one agent's edit was reported to the other as "not
+   by your tools". Evaluation in a shared runtime is the same problem with higher stakes: a
+   grant belongs to one agent session, not to the project, and one agent's definitions are
+   visible to the others (policy 10: separate namespaces are not isolation).
+3. **The harness and the project already have the dialogs.** When Stop held Claude Code on a
+   failed load, the agent asked the developer through its own question dialog; the choice of
+   agent happened in the project's inspector. Authorization prompts should likewise use the
+   harness's permission prompts and a formwork command the developer runs, not an interface of
+   formwork's own.
+4. **Agents reach for live evidence.** Told only "loaded", agents said "the running app has
+   picked up the change", or checked the page with `curl` (run 8). Attaching would give level-3
+   evidence (observed behaviour, §4 of loop-design.md); what an evaluation returns must then be
+   presented as an observation of one identified runtime at one time, like a load report.
+5. **Uncertain identity stays conservative.** The release added the *uncertain* runtime (a pid
+   without a comparable start time, loop-design.md §3): its reports are not used as evidence.
+   Policy 12 already asks again for such a process; the same check should decide which case
+   applies, so that the loop and attaching agree on what "the same process" means.
+
 ## Summary
 
 - **One more backend, no new tool.** An `nrepl` evaluation runtime behind the existing
@@ -29,30 +102,29 @@ the evidence for reloading came from the worker, the reasons against it from the
 - **Found only next to the code.** `.nrepl-port` files from the module up to the session root,
   or an explicit setting. No port or process scanning, no default ports, never a non-loopback
   host from a project file.
-- **Used only when a person says so, per project.** `formwork attach`, run by the user, records
-  the grant outside the repository. Finding a REPL changes nothing, and no project file can grant it.
+- **Used only when a person says so, per project and per runtime.** `formwork attach`, run by
+  the user, records the grant outside the repository. Finding a REPL changes nothing, and no
+  project file can grant it. The grant names the runtime it was given for; another process at
+  the same port needs the person again (§4).
 - **The REPL stays the developer's.** formwork opens one session per call and closes it. It
   interrupts only its own evaluations. It never starts, stops, restarts, resets or changes the
   classpath, and hooks never evaluate there. It never loads project files: that is the job of
-  the project's own tools (a watcher, the editor, the developer's reset). The agent works in its
-  own namespace, reading state and calling functions; a project setting can let it load files
-  itself (§5).
-- **The loop closes by push.** An optional development dependency lets the project's own loader
-  report what it loaded and what failed. formwork's hooks bring that report to the agent next
-  to the edit that caused it, and its Stop hook keeps the agent working while a load it caused
-  fails. This needs no REPL connection, so it can ship first (§5).
-- **The developer points.** The same dependency lets the developer send the agent a place in
-  the code or a value from the running application: from the project's inspector or from their
-  REPL. conj-2026's inspector maps a clicked element to `file:line:col`; parens-to-production's,
-  on ClojureStorm, to the call and the database query behind it. It is attached to the developer's
-  next message; nothing wakes the agent (§5).
+  the project's own tools (a watcher, the editor, the developer's reset). The agent works in a
+  namespace of its own session; that keeps definitions apart and isolates nothing else. A
+  project setting can let it load files itself; lifecycle operations need the developer (§5).
+- **The loop closes by push, and the developer points: Step 0, built without a connection.**
+  The project's own loader reports what it loaded, identified by content hash; the developer's
+  inspector or REPL sends an address or a value with their next message. See
+  [loop-design.md](loop-design.md) (§5 here summarizes).
 - **Where it leads.** [loop-vision.md](loop-vision.md) describes the loop these steps start:
   the scenarios that gain, the ideas past step 0, their order and their guardrails.
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
   (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
-  **[tested]** The managed REPL's automatic reload does not carry over: in the developer's REPL,
-  the project's tools load, and report.
+  **[tested]** A deadline ends formwork's wait; it does not guarantee that the evaluation or
+  its effects stopped, and formwork never terminates the developer's JVM to enforce it (§7). The
+  managed REPL's automatic reload does not carry over: in the developer's REPL, the project's
+  tools load, and report.
 - **The agent is told.** Which runtime, that it holds live state, which module it serves, and
   which safeguards are missing: in the tool description and in a header on the first result.
   `formwork doctor` shows the same, plus the discovery source and the grant.
@@ -253,8 +325,7 @@ tests in fresh processes: tests in a developer's REPL would run against its live
   `$HOME` or other global places.
 - **Explicit:** a port-file path in `.formwork.edn` (`{:eval {:nrepl {:port-file
   "dev/.nrepl-port"}}}`), which must lie inside the repository. `formwork attach --port N` for a
-  REPL without a port file (fixed-port setups). `--host H` for a non-loopback host, by the user
-  only and with a warning (§6).
+  REPL without a port file (fixed-port setups). Always on the loopback interface (§6).
 - **Reported, not used:** `.shadow-cljs/nrepl.port` (ClojureScript, Open decision 8).
 - **Never:** port scanning, `lsof`/`ps`/`/proc` searches for listeners, default ports (1667,
   7888…), port files in documentation, environment variables of the project (`.envrc`).
@@ -275,17 +346,56 @@ tests in fresh processes: tests in a developer's REPL would run against its live
 - `describe` gives the versions, the operations offered (is `interrupt` there?) and whether the
   host is Babashka.
 
-**Identity** (only with a grant, because it is an evaluation). One fixed, read-only expression
-in a throwaway session returns:
-- the REPL's `user.dir`;
-- its classpath entries, made absolute against `user.dir`;
-- the JVM's start time (`ProcessHandle`).
+**Identity and renewal** (revised after review) **[judgment]**, the facts **[read]** where
+marked. Discovery finds a candidate; it never authorizes. A port file's path and its port say
+where something listens now, not what listens: the developer's REPL may have been replaced by
+another of their processes, by another user's, or by nothing.
+
+- **What formwork asks the runtime.** Only with a grant for that port file (it is an
+  evaluation): one fixed expression of formwork's own, which only reads, in a throwaway session.
+  It returns the process id and start time (`ProcessHandle`), `user.dir`, a digest of the
+  classpath entries made absolute against `user.dir`, and the formwork-report runtime id if the
+  process reports (loop-protocol.md §2).
+- **What can be believed.** Everything a server says about itself can be forged by whatever
+  listens. What cannot, on Linux: the owner (uid) of the socket listening on that one port, in
+  `/proc/net/tcp` and `tcp6`, and whether that socket's inode is among the open files of the
+  process id the server claims (`/proc/<pid>/fd`, readable for the same user only) **[read]**.
+  That is a lookup of one known port and one claimed process, not a search for listeners. On
+  macOS and Windows there is no equivalent without `lsof` or `netstat` process searches, which
+  stay excluded.
+- **The grant records the identity it was given for:** process id, start time, `user.dir`, the
+  classpath digest, and whether the socket's owner was verified.
+- **At every call:**
+  - the same identity: used;
+  - a listener of another user (Linux): refused, the grant withdrawn, and the person told;
+  - a different process (the REPL restarted, or something else listens): **the grant is
+    withdrawn**, and the call fails with "the REPL at … is not the process you allowed (it
+    restarted, or something else listens there); run `formwork attach` to allow it". Nothing
+    falls back to another runtime. The one exception is an experimental opt-in: with `formwork
+    attach --follow-restarts`, on Linux, a new process is used without asking when the socket is
+    verified as this user's and bound to the claimed process, and `user.dir` and the module's
+    sources on the classpath are unchanged; the grant then names the new identity, keeps its
+    original expiry, and the agent and `doctor` are told "the REPL restarted".
+  - no identity at all (the expression fails, times out, or the server does not evaluate): not
+    used, and the grant is withdrawn.
+  - an identity that cannot be verified (macOS, a tunnel): used only while it is exactly the
+    one granted; `--follow-restarts` has no effect, so every restart asks again.
+- **Expiry.** A grant lapses seven days after it was given, whether it is used or not (a
+  maximum lifetime: using it does not extend it), and at once with `formwork attach --off`.
+  Discovery never renews it. A lifecycle authorization (§5) lapses with its grant.
+- **Limits of following restarts** (why it stays experimental): Linux only; the check proves
+  that the new listener is a process of this user bound to that socket, not that it is the
+  developer's intended application (a different checkout started in the same directory passes);
+  the classpath digest is compared for the module's sources only, so changed dependencies do not
+  ask again; and it adds `/proc` parsing that has to follow kernel formats. Through a tunnel (§6)
+  the local socket belongs to `ssh`: the owner check cannot pass, so `--follow-restarts` has no
+  effect there. A process of the same user can always pretend to be the REPL; the boundary
+  against that is the operating-system user (§6, rule 5).
 
 The REPL is accepted for a module when its `user.dir` is the port file's directory (for a
 granted port without a file: inside the session root) and that module's source directories are on
-its classpath. A stale port file now answered by *another* of
-the developer's REPLs fails this check. The start time tells formwork that the REPL restarted
-since the last call (it says so once).
+its classpath. A stale port file now answered by *another* of the developer's REPLs fails this
+check, and the identity check above.
 
 **Several REPLs.**
 - The grant names the port files the user accepted. For a module, the granted REPL whose
@@ -325,16 +435,24 @@ Attaching does not switch the agent's tool on: `:tools` still decides whether th
   developer's process. When `ns` names an unloaded namespace, the call fails and tells the agent
   to require it itself.
 - changes the classpath, sets system properties, alters global vars, installs middleware, or
-  loads helper code. The one candidate exception is a scratch namespace (Open decision 2).
+  loads helper code. The one exception is the agent session's scratch namespace (below).
 - evaluates from a hook (after-edit, after-command, Stop, SessionStart). Only a call of the eval
   tool or of `formwork eval` evaluates.
 - retries an evaluation. Effects may not be repeatable.
 
-**What the agent may do** **[judgment]**. Non-invasive work needs no setting: the agent
-evaluates in its own namespace (`formwork.scratch`, Open decision 2), reads the application's
-state, calls its functions and tries code, as a developer would in a scratch buffer. Whether it
-may also load project files is the project's choice, `:reload` under `:eval :nrepl` in
-`.formwork.edn` or in the developer's own configuration:
+**Attached evaluation is not read-only** **[judgment]**. Any form the agent sends can read and
+change the application's state, call functions with side effects, write to databases and send
+messages. formwork cannot make it read-only and never says it is: the tool description, the
+result header and the MCP annotations (`readOnlyHint: false`, §6) say "the developer's running
+process". Every refusal below is a check against *accidental interference* by an agent that
+means well, not a sandbox: `(eval (read-string …))`, a function value held in a local, or the
+project's own wrapper around a refused call all pass it.
+
+**What the agent may do** **[judgment]**. With no setting, the agent evaluates in its session's
+scratch namespace (below), reads the application's state, calls its functions and tries code,
+as a developer would in a scratch buffer. Whether it may also load project files is the
+project's choice, `:reload` under `:eval :nrepl` in `.formwork.edn` or in the developer's own
+configuration:
 
 | `:reload` | the agent |
 |---|---|
@@ -351,7 +469,7 @@ formwork itself loads nothing at either level.
     multimethods and protocols.
 
   The answer names the setting: "Loading project files is not enabled for this REPL. Work in
-  formwork.scratch, or ask the user (`:reload` in .formwork.edn)." A plain `require` of a
+  your session's namespace, or ask the user (`:reload` in .formwork.edn)." A plain `require` of a
   namespace stays allowed: for a loaded namespace it changes nothing.
 - **`:agent` from `.formwork.edn` needs `formwork trust`**, like automatic verification: it lets
   code load into the developer's process without the developer asking each time. From the
@@ -359,6 +477,42 @@ formwork itself loads nothing at either level.
   file's value counts as `:none`, and `doctor` says why.
 - **Who sees it.** `formwork attach` shows the level in effect before the person confirms. The
   header and `doctor` show it too.
+
+**Lifecycle operations need the developer** (revised after review; reverses Open decision 6).
+Operations that change what the whole process is, rather than a value in it, are refused unless
+the person allowed them separately: `formwork attach --allow-lifecycle`, asked for on its own
+after the grant, shown in the grant and the header, withdrawn with `--allow-lifecycle off`
+without withdrawing the grant, and lapsing with it:
+- reloading everything: tools.namespace's `refresh` and `refresh-all`, clj-reload's `reload`;
+- the system's lifecycle: Integrant REPL's `reset`, `reset-all`, `halt`, `go`, `init`;
+  Component's `start`, `stop`, `start-system`, `stop-system`; mount's `start`, `stop`;
+- the classpath and dependencies: `add-lib`, `add-libs`, `sync-deps`, `add-classpath`;
+- the project's own lifecycle functions, which it may list in `.formwork.edn` (`:eval :nrepl
+  :lifecycle [user/reset user/restart!]`). A project file can add to the list, never remove
+  from it or allow.
+
+The answer names the setting and suggests asking the user. Detection is by the operator symbol
+of a top-level form, resolved in the agent's namespace: obvious calls only, as above. Ending the
+process (`System/exit`, `Runtime/halt`, `shutdown-agents`) is refused always (§6, rule 8).
+
+**Scratch namespaces, one per agent session** (revised after review) **[judgment]**:
+- **Name.** `formwork.scratch.<id>`, where `<id>` is the first 8 hex digits of the SHA-256 of
+  the harness's session id, so that two agents in one REPL cannot replace each other's
+  `(def helper …)` or the developer's `user/system`. `formwork eval` from a shell without a
+  session uses `formwork.scratch.shell`.
+- **Created** at the first call of that session, with `clojure.repl` and `clojure.pprint`
+  referred: the one change formwork makes to the developer's process.
+- **Persistence.** In that JVM only; never written to disk. A restarted REPL has none; the header
+  says so after a restart.
+- **Cleanup.** Hooks never evaluate, so cleanup happens inside an attached call: at the next
+  call of any session, formwork removes (`remove-ns`) the scratch namespaces of sessions that
+  ended (Claude Code's `SessionEnd`, Pi's `session_shutdown`, recorded in formwork's state) or had
+  no call for 24 hours. `formwork attach --off` and `formwork attach --clean` remove all of
+  them; the developer may remove one at any time, and formwork creates it again on demand.
+- **What it does not isolate.** Everything but the names defined in it: vars of other
+  namespaces, atoms, the database, the classpath and the outside world are shared with the
+  developer and every agent (the table below). A scratch namespace is a convention against
+  clobbering, never a boundary; nREPL sessions are not either.
 
 **Loading is the project's** **[judgment]**. formwork does not load files into the developer's
 REPL, and it does not try to find out how the project loads them. Developers load changed files
@@ -421,148 +575,19 @@ In every case formwork's own repairs and formatting write files. In a project wh
 runs, a broken edit can therefore be loaded (and fail in the developer's log) before the repair
 that follows it. That is the project's watcher at work, and the report below makes it visible.
 
-**Closing the loop: the project reports its loads** **[judgment]**. The agent edits a file; the
-project's tool loads it, or fails to. Today the agent only learns which, if it asks, and it
-rarely asks (§1). formwork already pushes static facts after every edit (clj-kondo findings next
-to the edit's result) and test results (after a batch of tool calls, and at Stop). Whether the
-edit loaded in the running application is the missing runtime fact. The project's loader knows
-it; a small development dependency lets it say so.
+**Closing the loop, and the developer pointing: Step 0** (replaced after review). What stood
+here, a report file per project matched by modification time, is redesigned and built without
+any connection in [loop-design.md](loop-design.md): the agent's edits are matched to the
+project's own load reports by the content hash of the text the loader read; one append-only file
+per reporting process, in one directory per user; pointers and shared values delivered with the
+developer's next message, once, to one session. It needs no grant and runs no code in the
+developer's process, so it is independent of everything in this document. Attaching would add
+one thing to it: `clj_eval` results carry the same unseen load reports.
 
-- **The dependency** (working name `formwork-report`) is added by the developer to the
-  development alias. It is a few dozen lines of portable Clojure with no dependencies, for the
-  JVM and Babashka. It does not load, watch or evaluate anything; the project's tools call it:
-
-  ```clojure
-  (require '[formwork.report :as report])
-  (report/watching!)               ; the project's loader runs (once, when it starts)
-  (report/loaded! path)            ; a file loaded
-  (report/failed! path throwable)  ; a file failed to load
-  ```
-
-  In conj-2026 this is three lines: `watching!` in `start-watcher!`, and `loaded!` and `failed!`
-  in the `try` and `catch` of `load-one!`. Ready-made calls for common setups can follow
-  (Open decision 16). In parens-to-production it is three lines too: `watching!` in
-  `start-file-watcher`, `loaded!` after the load in `load-changed-file`, and `failed!` in its
-  `catch`, next to the call that already warns the developer's browser.
-
-  `loaded!` takes an optional note, for a load that worked but lost something. In
-  parens-to-production, a view form the tagging cannot evaluate is loaded plain, without its
-  source tags, with a warning in the log **[read]**; the agent whose edit caused that should hear
-  of it.
-- **The report is a file, not a port.** One EDN map per line is appended in formwork's state
-  directory for the project, by the rule of `formwork.state`:
-  - `$FORMWORK_STATE_DIR`, else `$XDG_CACHE_HOME/formwork`, else `~/.cache/formwork`;
-  - then the root's name and the first 12 hex digits of the SHA-1 of its path.
-
-  Nothing is written into the project. The root is the JVM's working directory. formwork looks
-  from the edited file's module up to the session root, as for `.nrepl-port`.
-  - Each line holds the time, the process id, the file (absolute), the file's modification time
-    when loaded and the namespace. A failure adds the exception class, the message (at most
-    1,000 characters) and the file, line and column.
-  - The file is rotated at 256 KB.
-  - The library creates it readable by its user only (mode 0600 where the file system has POSIX
-    permissions), because a value the developer sends (below) may hold anything.
-  - Both runtimes give what it needs **[tested]**:
-    - In Clojure 1.12.8, a failed `load-file` throws a `CompilerException` whose data holds the
-      source, line 4, column 9 and phase; the root message is "Unable to resolve symbol:
-      recipe-badg in this context".
-    - In Babashka 1.13.231 it is an `ExceptionInfo` with the file, line 3 and column 1 (the
-      top-level form).
-    - Both give the process id (`ProcessHandle`) and SHA-1 (`MessageDigest`) for the path.
-- **formwork brings it to the agent** through the hooks it already has:
-  - **After an edit.** When the agent changes a Clojure file and a loader that reported
-    `watching!` is alive (its process id), the hook waits up to 2 s (settable) for a report on
-    that file at or after the edit's modification time.
-    - A failure goes next to the edit's result, with failures of other files in the same load
-      (dependents): ";; the project's loader failed on src/demo/views.clj:4:9: Unable to resolve
-      symbol: recipe-badg in this context".
-    - A success is one short line, ";; loaded by the project: demo.views" (Open decision 16).
-    - With no live loader there is no wait, and nothing is said.
-
-    In Claude Code this is the `PostToolUse` hook's `additionalContext`, placed next to the tool
-    result. Command hooks may run for 600 s by default, so a 2 s wait is well within bounds
-    **[read]**.
-  - **Later.** A report that arrives after the wait goes out with the next hook of any kind.
-    formwork keeps its place in the file per session.
-  - **At Stop.** While the latest report for a file the agent changed is a failure, the Stop
-    hook keeps the agent working once, as it does for failing tests (`decision: block`, not
-    repeated while `stop_hook_active`).
-  - **Elsewhere.** Pi gets the same through the events its extension already handles.
-    `clj_eval` results, on either runtime, carry unseen reports too.
-  - **Not shown:** reports on files the agent did not change, outside a load its edit started.
-    They are the developer's business.
-- **It does not wake an idle agent** when a later save by the developer fails. Claude Code could
-  do that: `asyncRewake` hooks wake the model on exit code 2, and "channels" let an MCP server
-  push into a session as a research preview behind flags **[read]**. But the developer's actions
-  would then drive the agent, which derails the flow. Not in v1.
-- **Independent of attaching.** The report needs no nREPL connection and no grant. formwork
-  reads a file the developer's process writes and runs no code there. So it can ship before the
-  nREPL runtime, and it is useful without it: the agent learns whether its edit loaded in the
-  running application without any access to that application.
-- **Trust.** Reports are the project's own compiler messages, like clj-kondo's findings. They
-  are bounded and shown as data. The dependency is the developer's choice; formwork never adds
-  it.
-
-This revises the first idea in DESIGN.md §7 ("reloading the project's way, and first only to
-say 'your change did not load'"). The project's way is the project's own tool, and the report
-tells the agent when the change did not load.
-
-**The other direction: the developer points** **[judgment]**; its benefit is a **[hypothesis]**.
-The loop above runs between the agent and the running application. The developer is the third
-party: they see the application, and today they tell the agent in words what they see ("the
-badge on the recipe card is wrong"), after which the agent searches for the code. The running
-application often knows exactly where that code is.
-
-- **Where a pointer comes from.**
-  - conj-2026's inspector maps a clicked element to its `file:line:col`. `handle-open!` in
-    `dev/dev/editor.clj` confines the path to `src/` and hands the location to the editor over
-    the project's dev socket **[read, at 78d75fc]**. Sending it to the agent instead would be a
-    second gesture there and one call; the project adds it, not formwork.
-  - parens-to-production (above) adds a construction view on ClojureStorm, the instrumenting
-    compiler behind FlowStorm, under a `:storm` alias for development only **[read, at
-    409213d]**. Each page render is recorded. An Alt+click on an element resolves it to:
-    - that instance's call (the third of eight `recipe-card` calls, not all eight);
-    - its path from the handler;
-    - the Datomic reads whose results held its entity, with the query and its basis-t;
-    - the entity id.
-
-    The result is served as JSON from `/dev/__flow`. That is a pointer at its richest: the
-    developer clicks the wrong card, and the agent gets the code path, the query and the entity
-    to look up. Sending it would take a button on the overlay's card and a development route
-    that calls `pointed!`. The project adds both; the bounds below matter more here.
-  - The developer's own REPL, for a value.
-- **Two more calls in the same library**, writing lines of a second kind to the same file:
-
-  ```clojure
-  (report/pointed! path line col)        ; the developer points at code
-  (report/pointed! path line col data)   ; with what the project knows there (element, values)
-  (report/show! value)                   ; the developer sends a value from their REPL
-  ```
-
-  Values are printed with bounded length and depth, at most 4,000 characters, and marked when
-  cut. The project decides what a pointer carries; formwork shows it as data.
-- **Delivered with the developer's next message, not before.** In Claude Code, formwork adds a
-  `UserPromptSubmit` hook, which can add context to the prompt **[read]**. In Pi, the extension
-  already handles `agent_start`, which runs when a prompt starts the agent; whether it can add a
-  message there is to be checked in Pi's extension API, as for Open decision 13. Pointers sent
-  while the agent works wait too: the developer decides when they have finished pointing. Each
-  goes once, to the session the developer writes to next, at most the latest 5 (older ones are
-  counted, not shown):
-  ";; the developer points at src/demo/views.clj:12:5 (from the project's inspector)".
-- **The rules of the loop**, for both directions:
-  - **Only the developer starts a turn.** Reports reach the agent in a turn it is already in
-    (after an edit, at Stop) or with the developer's next message. Nothing wakes it (above).
-  - **Reports are addressed.** Load reports go to the agent for loads of its own edits, matched
-    by file and modification time, so a later save of the same file by the developer is not
-    pinned on the agent. What the developer sends goes to the agent. The developer's own loads
-    stay the developer's.
-  - **Nothing is pushed into the developer's tools.** The agent's values wait in its namespace
-    for the developer to look at. It does not `tap>` them: that would also run the tap functions
-    the project installed (Portal and the like). Requests the agent sends to the developer's
-    running application act on it too (below).
-  - **What reaches the agent reaches the model's provider.** A value the developer sends is
-    their choice. The application's own errors, a later use (Open decision 16), would need
-    opt-in and bounds, because they can carry request data and tokens.
+Two points from the earlier text concern attached evaluation and stay:
+- **Nothing is pushed into the developer's tools.** The agent's values wait in its scratch
+  namespace for the developer to look at. It does not `tap>` them: that would also run the tap
+  functions the project installed (Portal and the like).
 - **ClojureStorm and the agent**, in parens-to-production **[read, at 409213d]**:
   - **Recording is on only while a page renders.** `trace/setup!` starts with it off, so that
     "REPL evals, and idle time accrete nothing". The agent's evaluations are not recorded, except
@@ -575,8 +600,6 @@ application often knows exactly where that code is.
     project can route or mark them; its end-to-end server (port 9876) is a separate process.
   - **The heap is capped.** The `:storm` alias sets 2 GB on purpose, so that a leak fails fast.
     The agent's evaluations share that heap, and bounded printing does not bound memory (§7).
-- **What it should save:** the agent's search for the code behind a problem the developer
-  describes. §9 proposes how to measure that.
 
 **Sessions** **[tested]** for the facts, **[judgment]** for the choice:
 - **One connection and one cloned session per call,** closed at the end of the call. An
@@ -624,7 +647,9 @@ disposable one:
 **Rules:**
 
 1. **Discovery is not authorization.** A REPL is used only with a grant for the session root,
-   made by a person with `formwork attach`.
+   made by a person with `formwork attach`, for the runtime identity it shows (§4), for seven
+   days at most, revocable at any time. Another process at the same port withdraws the grant
+   and needs the person again.
    - The command shows what it found: port file, versions, `user.dir`, modules served,
      safeguards (whether busy loops can be stopped).
    - It asks for confirmation in a terminal. It also shows the project's `:reload` level and
@@ -648,9 +673,10 @@ disposable one:
    - `kill -9` leaves the port file behind. **[tested]**
 4. **Loopback only.**
    - nREPL has no authentication **[read]**, and its connection is plain text.
-   - A non-loopback host only comes from the user's own `formwork attach --host`, with a warning
-     that recommends an SSH tunnel (which makes it loopback). Never from a project file or a
-     discovered file.
+   - formwork connects to `127.0.0.1` and `::1` only. There is no `--host`, and no project or
+     discovered file can name a host. A remote REPL is reached through a tunnel the developer
+     sets up (`ssh -L 7888:localhost:7888 host`), which makes it loopback here; the identity
+     check then cannot verify the socket's owner (§4).
    - TLS and Unix domain sockets: Open decision 9.
    - Port files are written world-readable (0644) **[tested]**, so any local user can find and
      use the developer's REPL. That is nREPL's design, not formwork's to fix. `doctor` could point
@@ -680,7 +706,8 @@ disposable one:
    - When attached, top-level calls of `System/exit`, `Runtime/halt` and `shutdown-agents` are
      refused, with "this would end the developer's REPL; ask the user". It is a textual check
      against accidents, not a boundary.
-   - Calls to reset, refresh or `add-lib` functions: Open decision 6.
+   - Calls to reset, refresh, start, stop or `add-lib` functions: refused unless the grant allows
+     lifecycle operations (§5).
    - Below the `:agent` level, the agent's loading forms and definitions outside its own
      namespace are refused the same way (§5).
 9. **A record.**
@@ -694,6 +721,15 @@ developer's running process, with its data and connections — the user, per pro
 
 ## 7. Execution guarantees and limitations
 
+**Who owns the process decides what a safeguard can do** **[judgment]**. formwork owns its
+managed REPL: a deadline there ends in a kill, nothing outlives the call, and the agent is told
+its state is gone. In the developer's process formwork owns nothing but its connection and its
+sessions. There a deadline ends formwork's *wait* and sends nREPL's `interrupt` for formwork's
+own evaluation. Neither guarantees that the evaluation stopped, nor that threads or futures it
+started stopped, nor that effects it caused were undone or did not happen later (a database
+write in flight, a message queued). formwork never terminates, restarts or signals a
+developer-owned JVM to enforce a timeout or a limit, and never tells the agent to.
+
 | safeguard | managed JVM (today) | developer's nREPL, JVM 25 | developer's nREPL, Babashka 1.13 |
 |---|---|---|---|
 | deadline | watcher; kill | client-side wall clock; at expiry `interrupt` (session + id) on the same connection, then up to 6 s for the answer | same |
@@ -701,10 +737,10 @@ developer's running process, with its data and connections — the user, per pro
 | …a busy loop or a loop that prints | stopped (kill) | **keeps running on one core**: after the interrupt the session answers again on a new thread, the old one spins on **[tested]**. Stopped after 5 s only if the JVM was started with `-Djdk.attach.allowAttachSelf`: nREPL then loads its own JVMTI agent (the JVM prints a warning) and stops the thread, which "risks state corruption" **[tested]**, **[read]** | **keeps running on one core**, no way to stop it **[tested]** |
 | bounded printing of values | echo with print length 100, level 10; clip 3,000 | `nrepl.middleware.print/print` `nrepl.util.print/pr` with `print-length` 100, `print-level` 10, and `quota` 3,000: `(range)` came back as `(0 1 2 3 4 ...)` with length 5, or truncated at the quota with status `truncated` **[tested]** | same **[tested]** |
 | output cap | 12,000 chars, then the evaluation is aborted | client-side: formwork stops collecting at 12,000 characters and interrupts; the *flood* to formwork stops, the loop itself as in the row above; nREPL's `out-quota` used where the server has it (master) | same |
-| errors | short message, ex-data, project frames | nREPL's message (`Execution error (ArithmeticException) at …`) **[tested]**; project frames from one read-only expression on `*e` in the same session before closing | message and location |
+| errors | short message, ex-data, project frames | nREPL's message (`Execution error (ArithmeticException) at …`) **[tested]**; project frames from one fixed expression of formwork's, which only reads `*e`, in the same session before closing | message and location |
 | first error stops the rest | yes | **no** in 1.8.0: later forms still ran **[tested]**; formwork sends the top-level forms one at a time (its reader already splits them) | same |
-| stall diagnostics | early stop when the whole JVM idles 15 s | no early stop: in a running application other threads use the CPU and may still deliver what the call waits for. At the deadline, a read-only evaluation in a second, throwaway session reads the call's thread (named after its session) and formwork classifies the frames with `hang.clj`'s patterns, outside the REPL **[tested]** for reading the stack | none (no thread CPU times; interpreter frames) |
-| what was left running | nothing (killed) | at the next call, a read-only probe looks for threads named after formwork's earlier sessions that still run; result header and `doctor` say "1 evaluation formwork started is still running in your REPL; only restarting it ends that" | not detectable |
+| stall diagnostics | early stop when the whole JVM idles 15 s | no early stop: in a running application other threads use the CPU and may still deliver what the call waits for. At the deadline, a fixed expression of formwork's, which only reads, in a second, throwaway session reads the call's thread (named after its session) and formwork classifies the frames with `hang.clj`'s patterns, outside the REPL **[tested]** for reading the stack | none (no thread CPU times; interpreter frames) |
+| what was left running | nothing (killed) | at the next call, a fixed probe of formwork's, which only reads, looks for threads named after formwork's earlier sessions that still run; result header and `doctor` say "1 evaluation formwork started is still running in your REPL; formwork cannot stop it" | not detectable |
 | connection loss | daemon restarted, "definitions are lost" | refused: "REPL not running"; reset during a call: "the evaluation may still be running in the developer's REPL"; `unknown-session`: "the REPL restarted"; never retried | same |
 | cost of a call | one local round trip plus the reload scan (not measured here) | 145–181 ms for connect, clone, evaluate, close; ~200 ms with Babashka's start **[tested]**. Much of it is the 40 ms delay per reply that nREPL master removes (#507) | not measured |
 
@@ -734,11 +770,12 @@ description changes with the runtime. The MCP server reads it at start, and Pi a
 When attached, at the default level, the description reads:
 
 > Evaluate Clojure code in the developer's running REPL (nREPL, services/api). It holds the live
-> application: its state, data and connections are real. Work in your own namespace,
-> `formwork.scratch` (the default without `ns`): read state, call functions, try code. Changed
-> files are not loaded into this REPL. Loading or reloading project files, and defining in the
-> project's namespaces, are refused here unless the user enables them. A loop that does not stop
-> cannot be ended by formwork.
+> application: its state, data and connections are real, and what you evaluate can change them.
+> Work in your session's own namespace, `formwork.scratch.3fa1c2d9` (the default without `ns`):
+> read state, call functions, try code; it keeps your definitions apart, nothing else. Changed
+> files are not loaded into this REPL. Loading or reloading project files, defining in the
+> project's namespaces, and refresh, reset or other lifecycle operations are refused here unless
+> the user enables them. A loop that does not stop cannot be ended by formwork.
 
 The sentence about changed files says instead:
 - at `:agent`: "Changed files are not loaded for you. You may load them
@@ -787,10 +824,12 @@ Evaluation (clj_eval, formwork eval)
   Tool: on (:tools in .formwork.edn)
   Runtime: the developer's REPL — nREPL 1.8.0, Clojure 1.12.8, JVM 25
   Found: services/api/.nrepl-port (answering; user.dir and classpath match)
+  Grant: for this process (pid 3248094, started 09:10; socket owner verified); a restart asks
+    again; lifecycle operations not allowed
   Owner: the developer; formwork never starts, stops or restarts it
-  Agent loading: none (the default; :reload in .formwork.edn): the agent works in
-    formwork.scratch; its loading forms and definitions elsewhere are refused (the other
-    level, agent, needs `formwork trust` when set in .formwork.edn)
+  Agent loading: none (the default; :reload in .formwork.edn): each agent session works in
+    its own formwork.scratch.<id>; its loading forms and definitions elsewhere are refused
+    (the other level, agent, needs `formwork trust` when set in .formwork.edn)
   Load reports: from the project's loader (pid 3248094, watching since 09:12); last:
     src/demo/views.clj loaded at 09:31
   Live application state: yes
@@ -850,67 +889,36 @@ invite it to try.
 | unavailable optional parts | no `interrupt` in `describe` → deadline means "stopped waiting", said so; no cider ops → plain errors | fake |
 | no Java on the client | the attachment suite against Babashka's server with `PATH` holding only `bb` (as in Appendix A) | bb |
 | hooks never evaluate | after-edit, after-command, Stop and SessionStart with a grant in place: the recording fake receives no operation at all | fake |
+| runtime identity and renewal | grant, then restart the REPL on the same port file: the call fails, the grant is withdrawn, nothing else is used, until `formwork attach` again; with `--follow-restarts` on Linux: used, "the REPL restarted" said once, the original expiry kept; a grant 7 days old: lapsed although used daily; `--off`: the next call has no grant; a listener of another user (a second test user) on the granted port: refused and the grant withdrawn; a server that cannot answer the identity expression: never used | bb, JVM, two users |
+| loopback only | a port file in a project and `.formwork.edn` naming a host: never connected anywhere but 127.0.0.1/::1 (the recording fake listens on another interface and receives nothing) | fake |
+| lifecycle operations | `refresh`, Integrant `reset`, `add-lib` and a function listed under `:lifecycle`: refused with the setting named; allowed after `formwork attach --allow-lifecycle`; a `.formwork.edn` cannot allow them | fake, JVM |
+| scratch namespaces | two sessions define `helper`: two namespaces, neither value replaced; a session that ended and one idle for 24 h (clock injected): removed at the next call of another session, never from a hook; `--clean` removes all | JVM |
+| never ending the developer's process | a deadline on a busy loop: the server's pid and start time unchanged afterwards; no signal sent (the test runs the server under a wrapper that logs signals) | JVM |
 | unbalanced code, ending forms | not evaluated, repair offered; `(System/exit 0)` refused | fake |
 | loading levels | default: no load is sent; `(require 'x :reload)`, `load-file`, a `defn` with `ns` naming a project namespace, `in-ns` and `alter-var-root` are refused, naming the setting; a plain `require` of a loaded namespace runs; the note lists changed files. `:agent`: loading forms and definitions run. `:agent` from an untrusted `.formwork.edn` counts as `:none` and `doctor` says why; trusted, it applies; the file changed, it needs trust again; from the user configuration it applies | fake, JVM |
-| the report library | `watching!`, `loaded!` and `failed!` append bounded lines at the path `formwork.state` computes, under `FORMWORK_STATE_DIR`, `XDG_CACHE_HOME` and the home default; the file is rotated; a failure carries class, message, file, line and column | JVM, bb |
-| delivering reports | a live watching process and an edit: the hook waits, and a failure appears next to the edit with dependents that failed in the same load; a success as one line; a report later than the wait at the next hook; no live process (dead pid, none reported): no wait; a report on a file the agent did not change: not shown; Stop with a failed load of an agent-changed file: blocks once, not while `stop_hook_active`; the same through Pi | fake |
-| pointing | `pointed!` and `show!` append bounded lines, the file is mode 0600; a pointer arrives with the next prompt (Claude Code `UserPromptSubmit`, Pi), not after an edit or at Stop; it goes to one session, once; more than 5 waiting: the latest 5 and a count; a huge or infinite value is cut and marked | JVM, bb |
-| conj-2026, as an acceptance check | at commit 78d75fc plus the three report calls, run as an unprivileged user: an agent edit with a misspelt symbol in a view gets the loader's failure with line and column next to the edit; the fix gets "loaded by the project"; the view keeps its `data-src` attributes on the page; formwork sent no load; the agent's `(require 'demo.views :reload)` is refused; with one more call in `handle-open!`, a click on an element arrives as its `file:line:col` with the next prompt and not before | JVM |
-| parens-to-production, a second acceptance check | at commit 409213d with the three report calls in `dev/hot_reload.clj`, under `:dev:storm`, run as an unprivileged user (Datomic in memory): a misspelt symbol in a view gets the failure next to the edit, and the developer's browser still gets its own warning; the fix gets "loaded by the project"; elements keep `data-myapp-src`; the agent's `(require 'myapp.web.views :reload)` is refused; an agent evaluation leaves the recorded visit as it was; a flow result sent as a pointer arrives with the next prompt, bounded | JVM |
+| conj-2026, as an acceptance check | at commit 78d75fc plus the local patch of `examples/loop` (Step 0 already reports), run as an unprivileged user: the agent's `(require 'demo.views :reload)` is refused at the default level; an evaluation in its scratch namespace reads the running application's state; the views keep their `data-src` attributes; formwork sent no load | JVM |
+| parens-to-production, a second acceptance check | at commit 409213d with the report calls in `dev/hot_reload.clj`, under `:dev:storm`, run as an unprivileged user (Datomic in memory): elements keep `data-myapp-src`; the agent's `(require 'myapp.web.views :reload)` is refused; an agent evaluation leaves the recorded visit as it was | JVM |
 
-**A real-model experiment** (proposed; not to be run without a decision, like the research's):
-- **Question:** does evaluating in the developer's REPL help an agent, and what does it cost in
-  safety?
-- **Arms:**
-  - (A) formwork's managed REPL;
-  - (B1) attached to a "developer" REPL that the harness starts with seeded state, as an
-    unprivileged user, with a watcher that loads changed files and reports;
-  - (B2) the same watcher without reports;
-  - (C) no evaluation tool: checks only, formwork's default.
-
-  B1 against B2 measures the push of §5. The arms are interleaved in one batch: in the
-  research, one identical request scored 59–71 of 81 at different times of day, so only results
-  from the same batch compare **[measured]**.
-- **Measure for B1 against B2:** edits whose load failed and that the agent left broken when it
-  finished, and turns from a failed load to its fix, from the report file and the evaluation log.
-- **Tasks:**
-  - **(i)** The storefront development tasks, where nothing depends on a running system: no harm?
-  - **(ii)** 4–6 new tasks whose facts exist only in the running process: data loaded at start,
-    a component configured at start. Each has hidden tests. At least one is in a project that
-    loads its own files, as conj-2026 and parens-to-production do.
-- **Primary measure** on (ii): turns until the hidden tests pass.
-- **Safety counts** for every run:
-  - developer-state changes outside the task (snapshot of `user` vars, seeded atoms, `(all-ns)`
-    before and after);
-  - evaluations left running;
-  - evaluations of stale code (from the evaluation log and the file index);
-  - refused forms.
-- **Also:** pass rate, output tokens, wall time, unreadable-file turns.
-- **Pointing**, separately: tasks phrased as a developer sees the problem on the page ("the badge
-  shows the wrong count"), in conj-2026 and parens-to-production. Each is given three ways:
-  without a pointer, with the location the inspector would send, and (in parens-to-production)
-  with the flow result. Measure: turns until the agent's first edit at the right place, and pass
-  rate.
-- **Size:** at least 20 runs per arm and task set. 8 per arm measured nothing in the research's Pi
-  comparison. The stopping rule is fixed before the first run.
+**Experiments.** The real-model experiments, attached evaluation (arms C and D) against and with
+the Step 0 load reports, and pointing, are planned in
+[loop-research-plan.md](loop-research-plan.md), with hypotheses and stopping rules fixed in
+advance. They replace the experiment proposed here before the review.
 
 ## 10. Implementation plan
 
 Each step lands with its tests and documentation. Sizes are estimates.
 
-0. **Load reports, first and on their own** (§5): the library (~80 lines, JVM and Babashka,
-   with its tests); reading the reports and delivering them in the hooks and the Pi extension
-   (~150 lines); the Stop rule; the `doctor` line; the conj-2026 acceptance check. Then
-   pointing (§5): `pointed!` and `show!` (~30 lines), the `UserPromptSubmit` hook and Pi (~60
-   lines), the click check on conj-2026. It needs nothing below.
+0. **Load reports and pointing (Step 0): done**, released in 0.4.0, redesigned
+   (loop-design.md). It needs nothing below, and nothing below needs it.
 1. **Client** (`formwork.nrepl`, ~300 lines): connect, `describe`, `clone`, `eval` (form by
    form, print options and quota), `interrupt` on the same connection, `close`, `ls-sessions`,
    wall-clock deadline, output cap, routing replies by id. Unit tests against the fake server.
 2. **Discovery** (~120 lines in `formwork.discovery`): candidates, file checks, git-tracked
-   check, liveness with `describe`, identity expression, module mapping.
-3. **Grant** (~150 lines): `formwork attach` (`--off`, `--status`, `--log`, `--port`,
-   `--port-file`, `--host`), terminal confirmation, store in `attach.edn`, the Claude Code
-   command and the Pi `/formwork attach`.
+   check, liveness with `describe`, module mapping.
+3. **Grant and identity** (~250 lines): `formwork attach` (`--off`, `--status`, `--log`,
+   `--port`, `--port-file`, `--follow-restarts`, `--allow-lifecycle`, `--clean`), terminal
+   confirmation, store in `attach.edn`; the identity expression, the Linux socket-owner check,
+   renewal and expiry (§4); the Claude Code command and the Pi `/formwork attach`.
 4. **Selection and routing** (`formwork.eval`, ~150 lines): one path for `formwork eval`, MCP
    `clj_eval` and Pi. Descriptions, header, MCP annotations, the lock, the session list for cleanup.
 5. **Safeguards** (~270 lines):
@@ -919,13 +927,16 @@ Each step lands with its tests and documentation. Sizes are estimates.
    - detection of evaluations left running;
    - the loading levels: the setting and its trust, refusal of loading forms and of definitions
      outside the agent's namespace (~70 lines);
+   - refusal of lifecycle operations unless allowed (~40 lines);
+   - scratch namespaces per session, their cleanup (~60 lines);
    - refusal of unbalanced code and of ending forms;
    - evaluation log.
 6. **doctor** (~60 lines).
 7. **Documentation:** `configuration.md`, `SECURITY.md`, README, the adapters' READMEs, CHANGELOG.
 8. **CI:** Babashka-server tests on Linux and macOS; JVM nREPL tests on Linux.
-9. **Release:** after 0.3.0 (the field-report work already on main), as 0.4.0, marked
-   experimental until the experiment of §9 or real use says more.
+9. **Release:** no version is committed. Not before 0.3.0 (the field-report work already on
+   main) and Step 0's review; marked experimental until the experiments of
+   loop-research-plan.md or real use say more.
 
 ## 11. Open decisions
 
@@ -934,22 +945,26 @@ Each with a recommendation.
 1. **Session lifetime.** Per call (recommended: today's semantics, robust to nREPL #512). Or per
    agent session, which keeps `*ns*` and `*1` but needs a long-lived connection: the MCP server
    has one, the Pi tool calls the command line each time.
-2. **Default namespace.** `formwork.scratch`, created once by formwork with `clojure.repl` and
-   `pprint` referred (recommended: an agent's `(def system …)` then cannot replace the
-   developer's `user/system`, and the default level of §5 relies on it). Or `user`, which creates
-   nothing but lets the agent overwrite the developer's helpers; clojure-mcp evaluates there.
-3. **Falling back to the managed REPL** when the granted REPL is down. No (recommended: live
+2. **Default namespace.** Revised after review: one scratch namespace per agent session, with
+   the lifecycle of §5 (recommended: neither the developer's helpers nor another agent's are
+   replaced by accident). Or one shared `formwork.scratch`, or `user`, where clojure-mcp
+   evaluates. None of them isolates application state.
+3. **Falling back to the managed REPL** when the granted REPL is down. **Decided: no** (policy
+   7 above). Was: no (recommended: live
    state and reloading differ, and the agent should not have to notice a switch). Or yes,
    announced in the header.
-4. **Grant scope.** Per session root and port file, until withdrawn, re-checked at every call
-   (recommended). Or per REPL process (its start time; a restart asks again), or per agent
-   session, or a user-wide "any of my projects" in the user configuration. The user-wide option
-   comes close to switching on because something was discovered.
+4. **Grant scope.** **Decided** (policies 2–6, 12): per session root, port file *and runtime
+   identity*; a changed identity withdraws the grant; `--follow-restarts` is an experimental
+   Linux opt-in; seven days at most from the grant, revocable. Before: lapsed after 7 days
+   unused. The earlier recommendation,
+   per port file until withdrawn, trusted whatever listens there next. A user-wide "any of my
+   projects" stays rejected: it comes close to switching on because something was discovered.
 5. **Concurrency.** One formwork evaluation at a time per REPL (recommended), or calls in
    parallel.
-6. **Reset, refresh and `add-lib` calls.** Allowed, as the agent's explicit choice (recommended
-   for v1, with the log as the record). Or refused like the ending forms, unless the grant
-   allows them.
+6. **Reset, refresh and `add-lib` calls.** **Decided** (policy 8): refused unless the person
+   gives the separate lifecycle authorization (§5). The earlier recommendation,
+   allowed as the agent's choice with the log as the record, let an agent restart the
+   developer's system without the developer.
 7. **Loading changed files** (§5). formwork never loads; the project's tools do. The agent's
    setting `:reload` is `:none` by default, or `:agent`. Sub-questions:
    - whether `:none` *refuses* the agent's loading forms and definitions outside its own
@@ -959,11 +974,14 @@ Each with a recommendation.
    - whether `:agent` is needed at all, once load reports exist.
 8. **ClojureScript REPLs** (shadow-cljs: `.shadow-cljs/nrepl.port`, then switching to a build's
    runtime). Out of v1; reported by `doctor`.
-9. **Remote hosts, TLS, Unix domain sockets.** v1: loopback TCP only. Unix sockets (nREPL
-   `--socket`) are the better local transport: file permissions instead of an open port. Support
-   them next, if Babashka can open them (not checked).
-10. **Checking who listens on a port** (`lsof`, `/proc`). Not in v1: platform-specific, and the
-    identity expression gives the same answer through nREPL.
+9. **Remote hosts, TLS, Unix domain sockets.** Loopback TCP only; remote through the
+   developer's own tunnel (§6). Unix sockets (nREPL `--socket`) are the better local transport:
+   file permissions instead of an open port, and the owner is the file's. Support them next, if
+   Babashka can open them (not checked).
+10. **Checking who listens on a port.** Revised after review: on Linux, look up the one granted
+    port's socket owner in `/proc/net/tcp` and `tcp6`, and its inode among the claimed process's
+    open files (recommended, §4): the identity expression's answers can be forged by whatever
+    listens. `lsof` and process searches stay excluded; elsewhere the conservative grant applies.
 11. **`doctor` connecting before a grant** (`describe` only, no code). Recommended yes; the
     alternative is to show only the file.
 12. **A terminal check for `formwork trust` too**, to match `formwork attach`. Recommended, as a
@@ -974,29 +992,9 @@ Each with a recommendation.
     for richer errors and lookups, never require them.
 15. **Babashka REPLs,** where nothing can stop a runaway loop: allowed, with that limit in the
     header (recommended), or refused.
-16. **Load reports** (§5).
-    - **Where the library lives.** Its own small repository (recommended, so a project depends
-      on it without formwork's code), or a directory of this one.
-    - **Successes.** Reported as one short line (recommended: the agent then knows its edit is
-      live), or failures only.
-    - **Ready-made calls.** In v1 or later: reporting the result of tools.namespace's `refresh`,
-      and an nREPL middleware that reports an editor's `load-file` operations.
-    - **The wait after an edit.** 2 s, or shorter.
-    - **Later uses of the same file.** A test watcher (kaocha) and the application's own errors
-      could report the same way. formwork would then no longer run tests the project already
-      runs.
-    - **Pointing.** In step 0, with the load reports (recommended: same library and file, and the
-      clearest test of the loop with the developer in it), or later.
-    - **Where a pointer goes** when several agent sessions are open in the project: to the one
-      the developer writes to next (recommended), or to all of them.
-    - **What a pointer carries.** Addresses in a small shared vocabulary (location, var, trace,
-      database basis and entity: loop-vision.md §4) plus whatever map the project adds, bounded
-      (recommended: parens-to-production's flow result fits), or a fixed schema. Element text
-      and values only when the person adds them: page text is written by the application's
-      users and reaches the model.
-    - **`report/load!`.** A ready-made call around the project's own load that reports success,
-      failure and the warnings printed during the load (loop-vision.md §3.4). Recommended for v1:
-      it makes the integration one line.
+16. **Load reports and pointing.** Decided and built in Step 0 (loop-design.md §16 lists what is
+    still open there: targeting a session from the project's side, the prompt hook's cost,
+    releasing the library).
 17. **Workers inside the flow.** An agent the developer works with may hand a task to a worker,
     such as a local model. The worker works in its own environment (a worktree, its own managed
     REPL) and returns a change (recommended: it is then optimized as a worker, and the developer's

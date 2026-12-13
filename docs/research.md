@@ -96,3 +96,8 @@ hypothesis.
 - **Other conditions.** The checks' effect on unreadable files carries over to other models,
   larger code bases and other harnesses. The research's own advice is to repeat the
   measurements there.
+- **The live development loop.** Telling the agent whether the project's own loader loaded its
+  edit, and letting the developer point at what they mean, reduce the combined work of developer
+  and agent; evaluating in the developer's running process adds to that. None of it is measured.
+  The experiments, with hypotheses and stopping rules fixed in advance, are in
+  [loop-research-plan.md](loop-research-plan.md).
