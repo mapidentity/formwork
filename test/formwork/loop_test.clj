@@ -728,3 +728,39 @@
       (fake-runtime! "r00000000000000e2" root {} [(failed-load-of "r00000000000000e2" root "src/a.clj" text)])
       (is (some #(= :failed (:state %)) (loop/assess root "s1")))
       (is (:block (loop/stop! root "s1" {:wait-ms 0}))))))
+
+(deftest a-repair-loaded-before-it-is-recorded-counts
+  ;; the agent writes unbalanced text, formwork repairs it, and a fast watcher loads the repair
+  ;; while the hook is still checking: that load is the repaired text's (CI, 2026-12-13)
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        broken "(ns a)\n(defn f [x]\n  (inc x)\n"
+        repaired "(ns a)\n(defn f [x]\n  (inc x))\n"]
+    (watching! root)
+    (agent-edit! root "s1" "src/a.clj" "(ns a)\n(def y 1)\n")
+    (load! root "src/a.clj")
+    (Thread/sleep 5)
+    (spit (path root "src/a.clj") broken)             ; the agent's edit tool
+    (spit (path root "src/a.clj") repaired)           ; formwork's repair
+    (load! root "src/a.clj")                          ; the watcher, before the hook records
+    (Thread/sleep 5)
+    (loop/record! root "s1" (path root "src/a.clj")
+                  [{:hash (loop/text-hash broken) :by :agent} {:hash (loop/text-hash repaired) :by :formwork}])
+    (is (= #{["src/a.clj" :loaded]} (states root "s1")))))
+
+(deftest a-repair-back-to-earlier-text-does-not-borrow-its-old-load
+  ;; the agent breaks only a delimiter, and the repair restores the text loaded before: the
+  ;; old load predates the repair's write and is not this change's evidence
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        before "(ns a)\n(defn f [x]\n  (inc x))\n"
+        broken "(ns a)\n(defn f [x]\n  (inc x)\n"]
+    (watching! root)
+    (agent-edit! root "s1" "src/a.clj" before)
+    (load! root "src/a.clj")
+    (Thread/sleep 20)
+    (spit (path root "src/a.clj") broken)
+    (spit (path root "src/a.clj") before)             ; the repair: the earlier text again
+    (loop/record! root "s1" (path root "src/a.clj")
+                  [{:hash (loop/text-hash broken) :by :agent} {:hash (loop/text-hash before) :by :formwork}])
+    (is (= #{["src/a.clj" :pending]} (states root "s1")))
+    (load! root "src/a.clj")
+    (is (= #{["src/a.clj" :loaded]} (states root "s1")) "its own load decides")))

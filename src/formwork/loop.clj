@@ -253,10 +253,16 @@
 
 (defn- read-session [root sid] (or (state/read-edn (session-file root sid)) {}))
 
+(defn- modified-at [path]
+  (try (fs/file-time->millis (fs/last-modified-time path)) (catch Exception _ nil)))
+
 (defn record!
   "Remembers revisions of `path` (canonical) for the agent session `sid`: `revs` in order, each
    {:hash h :by :agent|:command|:formwork} (:command: found changed after a command, which may
-   not have made the change); nil hashes and a repeat of the latest one are skipped."
+   not have made the change); nil hashes and a repeat of the latest one are skipped. Revisions
+   recorded by one call share their :at (one change: the agent's text and formwork's repair of
+   it). When a call records more than one, the last also gets :on-disk, the file's modification
+   time: when its text (the repair) was written, which can be before :at."
   [root sid path revs]
   (state/with-lock root
     (let [f (session-file root sid)
@@ -265,7 +271,10 @@
           old (get-in s [:files path :revs] [])
           new (reduce (fn [acc {:keys [hash by]}]
                         (if (or (nil? hash) (= hash (:hash (peek acc)))) acc (conj acc {:hash hash :by by :at now})))
-                      old revs)]
+                      old revs)
+          new (if (> (- (count new) (count old)) 1)
+                (if-let [m (modified-at path)] (conj (pop new) (assoc (peek new) :on-disk m)) new)
+                new)]
       (when (not= old new)
         (let [s (assoc-in s [:files path :revs] (vec (take-last max-revisions new)))
               ;; bounded: the files the session changed most recently
@@ -419,11 +428,16 @@
                              :let [evs (by-rt (:runtime h))
                                    ;; after A, B and back to A, the load of the first A is not
                                    ;; this one's: only loads after the session's last different
-                                   ;; text was recorded count (a late report about an older text
-                                   ;; does not hide this one's)
-                                   after (:at (last (remove #(= (:hash cur) (:hash %)) revs)))
+                                   ;; text of an earlier change was recorded count (a late report
+                                   ;; about an older text does not hide this one's). The agent's
+                                   ;; text that formwork repaired belongs to the same change: a
+                                   ;; watcher may load the repair before it is recorded. Then the
+                                   ;; repair's own write time bounds it instead, so that a repair
+                                   ;; back to an earlier text does not borrow that text's old load.
+                                   after (max (or (:at (last (remove #(or (= (:hash cur) (:hash %)) (= (:at cur) (:at %))) revs))) 0)
+                                              (or (:on-disk cur) 0))
                                    mine (filter #(and (attributable? %) (= path (:file %)) (= (:hash cur) (:hash %))
-                                                      (or (nil? after) (not (integer? (:at %))) (>= (:at %) after)))
+                                                      (or (not (integer? (:at %))) (>= (:at %) after)))
                                                 evs)
                                    latest (last mine)]
                              ;; a runtime that ended without reporting this revision says
