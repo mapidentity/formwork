@@ -2,10 +2,10 @@
  :paths ["src" "resources"]
  :tasks
  {test {:doc "Run the unit tests"
-        :extra-paths ["test"]
+        :extra-paths ["test" "report/src"]
         :task (exec 'formwork.test-runner/run)}
   test:integration {:doc "Run the end-to-end tests (real projects, the real launcher, no Java on the PATH)"
-                    :extra-paths ["test"]
+                    :extra-paths ["test" "report/src"]
                     :task (exec 'formwork.test-runner/integration)}
   test:setup {:doc "Fetch what the tests need besides Babashka and clj-kondo: the cljfmt and zprint libraries, from Clojars"
               :requires ([formwork.format :as fmt])
@@ -14,5 +14,13 @@
                         (if (= :ok r)
                           (println (name f) "library: ready")
                           (do (println r) (System/exit 1)))))}
+  test:report {:doc "Test the project-side reporting library (report/) in Babashka, and on the JVM when the Clojure CLI is on the PATH"
+               :task (let [run "(require 'formwork.report-test) (let [r (clojure.test/run-tests 'formwork.report-test)] (System/exit (if (pos? (+ (:fail r) (:error r))) 1 0)))"]
+                       (println "== Babashka")
+                       (shell {:dir "report"} "bb" "-cp" "src:test" "-e" run)
+                       (if (babashka.fs/which "clojure")
+                         (do (println "== JVM")
+                             (shell {:dir "report"} "clojure" "-M:test" "-e" run))
+                         (println "== JVM: skipped (no Clojure CLI on the PATH)")))}
   test:pi {:doc "Drive the Pi extension through Pi's extension API (needs node and Pi installed; no model)"
            :task (shell "node test/pi/extension_test.mjs")}}}
