@@ -455,6 +455,36 @@ Delivering one waiting pointer: 126 ms for the `UserPromptSubmit` hook.
 - **The wait.** With a watcher polling every 100 ms, the edit hook's total stayed within 30 ms of
   the baseline: the watcher reported while formwork ran its own checks. A slower loader makes the
   hook wait, at most `:loop/wait-ms`.
+- **For the 0.4.0 release, against the v0.3.0 tag** **[measured]**, same machine. Both
+  versions on the *same* generated projects (built from v0.3.0's sources), alternating A/B in
+  15 rounds, warm runs only after the background analysis had finished; median (25th–75th
+  percentile), ms:
+
+  | | small, 0.3.0 | small, 0.4.0 | medium (147 files), 0.3.0 | 0.4.0 | large (2,499 files), 0.3.0 | 0.4.0 |
+  |---|---:|---:|---:|---:|---:|---:|
+  | session start, cold | 176 | 163 | 1,085 | 1,094 | 999 | 1,013 |
+  | session start, warm | 100 (97–107) | 110 (104–118) | 130 | 132 | 524 (516–534) | 521 (516–529) |
+  | shell command, nothing changed | 85 | 84 | 86 | 88 | 114 | 115 |
+  | shell command, one file changed | 160 | 158 | 169 | 172 | 226 | 229 |
+  | edit, valid code | 152 | 167 | 169 | 164 | 193 | 194 |
+  | prompt (`UserPromptSubmit`) | not called | 88 | not called | 90 | not called | 86 |
+  | stop | 82 | 85 | 85 | 86 | 108 | 110 |
+
+  The edit row's difference on the small project, 40 more alternating rounds of that hook
+  alone: 133 against 138 ms (+5 ms, overlapping spread; the hook reads a larger `cli.clj`).
+  The loop rows of `loop_overhead.clj` with v0.3.0 as the baseline: 128 / 83 / 82 ms without
+  the loop; 143 / 82 / 84 with no `loop` directory; 152 / 102 / 103 with 50 ended processes;
+  164 / 124 / 126 with a full 512 KB of this project's reports; 166 / 124 / 123 with a running
+  watcher; one waiting pointer 137 ms.
+- **The large project's warm session start** read 453 ms in the 0.3.0 release table
+  (DESIGN.md §6) and 529 ms for this branch in a later run of `overhead.clj`. It is not the
+  loop: on identical projects, alternating, v0.3.0 took 524 ms and 0.4.0 521 ms. The two
+  earlier numbers came from different generated projects (the generator copies formwork's own
+  sources, which grew by `loop.clj`) and different days; the warm runs of `overhead.clj` can
+  also overlap the large project's first background analysis. Not optimized: there is nothing
+  to attribute.
+- **What these numbers are not:** the tools' cost per hook on one machine. Whether the loop
+  saves the developer or the agent time is not measured (loop-research-plan.md).
 
 In the project's process (`formwork-report`, µs per call, median) **[measured]**:
 
