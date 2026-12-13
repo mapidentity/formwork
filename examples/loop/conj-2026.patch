@@ -12,7 +12,7 @@ index 6b23a03..dd929c7 100644
                       org.clojure/tools.namespace {:mvn/version "1.5.0"}}}
    
 diff --git a/dev/dev/editor.clj b/dev/dev/editor.clj
-index cd11b77..4042526 100644
+index cd11b77..c0f7c3b 100644
 --- a/dev/dev/editor.clj
 +++ b/dev/dev/editor.clj
 @@ -6,7 +6,8 @@
@@ -25,25 +25,45 @@ index cd11b77..4042526 100644
  
  (defn- resolve-src
    "The trust boundary: a browser can send any string. Canonicalize and
-@@ -44,6 +45,17 @@
+@@ -44,6 +45,37 @@
            (socket/send1! ch {:type "open-result" :ok false :error (.getMessage e)}))))
      (socket/send1! ch {:type "open-result" :ok false :error (str "unresolved: " src)})))
  
++(defn- session-name [{:keys [harness label]}]
++  (str (or harness "an agent") (when label (str " \"" label "\""))))
++
 +(defn- handle-point!
 +  "A browser pointed at a source location for the coding agent (Shift+click
 +  in inspect mode): confine the path as for open, and report the address;
-+  formwork attaches it to the developer's next message to the agent."
-+  [ch {:keys [src line col]}]
++  formwork attaches it to the developer's next message to one agent session.
++  With more than one session on this project, the browser first lets the
++  developer choose (a \"choose-session\" answer); the choice comes back as
++  :session and becomes the pointer's :to."
++  [ch {:keys [src line col session]}]
 +  (if-let [f (resolve-src src)]
-+    (let [id (report/pointed! {:file {:path (.getPath f) :line line :col col}}
-+                              {:via "inspector"})]
-+      (socket/send1! ch {:type "point-result" :ok (boolean id)}))
++    (let [sessions (report/sessions)
++          chosen (some #(when (= session (:session %)) %) sessions)]
++      (cond
++        (and session (not chosen))
++        (socket/send1! ch {:type "point-result" :ok false :error "that agent session has ended"})
++
++        (and (not chosen) (> (count sessions) 1))
++        (socket/send1! ch {:type "choose-session" :src src :line line :col col
++                           :sessions (mapv #(select-keys % [:session :harness :label :active-at]) sessions)})
++
++        :else
++        (let [id (report/pointed! {:file {:path (.getPath f) :line line :col col}}
++                                  (cond-> {:via "inspector"}
++                                    chosen (assoc :to {:session (:session chosen)})))]
++          (socket/send1! ch {:type "point-result" :ok (boolean id)
++                             :to (session-name (or chosen (first sessions)))
++                             :waiting (empty? sessions)}))))
 +    (socket/send1! ch {:type "point-result" :ok false :error (str "unresolved: " src)})))
 +
  (defn- handle-cursor!
    "Editor cursor moved: confine the path, resolve it against the span index,
    broadcast the matching highlight to every browser."
-@@ -61,6 +73,7 @@
+@@ -61,6 +93,7 @@
    [ch msg]
    (case (:type msg)
      "open" (handle-open! ch msg)
@@ -113,20 +133,70 @@ index 6991415..28b66db 100644
        (doto (Thread.
                (fn []
 diff --git a/static/dev/inspector.js b/static/dev/inspector.js
-index bd094e4..df567de 100644
+index bd094e4..10f861e 100644
 --- a/static/dev/inspector.js
 +++ b/static/dev/inspector.js
-@@ -77,6 +77,9 @@
+@@ -40,6 +40,12 @@
+       'padding:4px 8px;border-radius:4px;transition:opacity .15s}' +
+     '.insp-toast.err{background:#7f1d1d}' +
+     '.insp-toast.show{opacity:1}' +
++    '.insp-pick{position:fixed;left:10px;bottom:76px;z-index:99999;display:none;max-width:60vw;' +
++      'font:14px/1.4 ui-monospace,monospace;background:#1e1b4b;color:#e0e7ff;' +
++      'padding:6px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,.35)}' +
++    '.insp-pick button{display:block;width:100%;margin:3px 0 0;text-align:left;font:inherit;' +
++      'background:#312e81;color:#fff;border:0;border-radius:4px;padding:4px 8px;cursor:pointer}' +
++    '.insp-pick button:hover{background:#6366f1}' +
+     'html.insp-on,html.insp-on *{cursor:crosshair!important}' +
+     'html.insp-on .insp-badge,html.insp-on .insp-crumb{cursor:pointer!important}' +
+     // reverse direction: a soft frame per component instance, a strong
+@@ -59,8 +65,31 @@
+     return n;
+   }
+   var box = mk('insp-box'), label = mk('insp-label'),
+-      badge = mk('insp-badge'), toast = mk('insp-toast');
+-  function ours(t) { return t === badge || t === box || label.contains(t); }
++      badge = mk('insp-badge'), toast = mk('insp-toast'), pick = mk('insp-pick');
++  function ours(t) { return t === badge || t === box || label.contains(t) || pick.contains(t); }
++
++  // more than one coding agent works on this project: the developer chooses
++  // where the pointer goes (formwork delivers it to that session only)
++  function choose(m) {
++    pick.textContent = '';
++    var h = document.createElement('div');
++    h.textContent = 'Point which agent at ' + m.src + ':' + m.line + '?';
++    pick.appendChild(h);
++    m.sessions.forEach(function (s) {
++      var b = document.createElement('button');
++      b.textContent = (s.harness || 'agent') + (s.label ? ' "' + s.label + '"' : '') + ' · ' + s.session.slice(0, 8);
++      b.onclick = function () {
++        pick.style.display = 'none';
++        ws.send(JSON.stringify({ type: 'point', src: m.src, line: m.line, col: m.col, session: s.session }));
++      };
++      pick.appendChild(b);
++    });
++    var c = document.createElement('button');
++    c.textContent = 'cancel';
++    c.onclick = function () { pick.style.display = 'none'; };
++    pick.appendChild(c);
++    pick.style.display = 'block';
++  }
+ 
+   var toastTimer = null;
+   function flash(msg, ok) {
+@@ -77,6 +106,12 @@
      ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/dev/ws');
      ws.onmessage = function (e) {
        var m = JSON.parse(e.data);
 +      if (m.type === 'point-result') {
-+        flash(m.ok ? 'pointed out to the agent' : 'point failed: ' + (m.error || ''), !!m.ok);
++        flash(!m.ok ? 'point failed: ' + (m.error || '')
++              : m.waiting ? 'pointed out: waiting for an agent session'
++              : 'pointed out to ' + m.to, !!m.ok);
 +      }
++      if (m.type === 'choose-session') choose(m);
        if (m.type === 'open-result') {
          if (!m.ok) flash('open failed: ' + (m.error || ''), false);
        } else if (m.type === 'highlight') {
-@@ -87,6 +90,17 @@
+@@ -87,6 +122,17 @@
    }
    connect();
  
@@ -144,7 +214,7 @@ index bd094e4..df567de 100644
    function sendOpen(src) {
      // src is "file:line:col" — peel the numbers off the right
      var p = src.split(':'), col = +p.pop(), line = +p.pop();
-@@ -289,7 +303,7 @@
+@@ -289,7 +335,7 @@
      if (!enabled || ours(e.target)) return;
      e.preventDefault();
      e.stopPropagation(); // inspect mode swallows the app's click
