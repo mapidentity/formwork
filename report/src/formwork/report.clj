@@ -83,6 +83,8 @@
    nobody else may write to, else throws: reports are never written where others could read or
    replace them."
   ^java.io.File [^java.io.File dir]
+  ;; without POSIX permissions (Windows) nothing says who may read the reports: none are written
+  (when-not (posix?) (throw (ex-info "no POSIX file permissions here; reports are not written" {})))
   (let [p (.toPath dir)]
     (when-not (.isDirectory dir)
       (let [parent (.getParentFile dir)]
@@ -108,7 +110,9 @@
 
 ;; ------------------------------------------------------------------ this runtime
 
-(def ^:private lock (Object.))
+(defonce ^:private lock
+  ;; kept, like `runtime`, when this namespace is loaded again
+  (Object.))
 
 (defonce ^:private runtime
   ;; one per process: kept when this namespace is loaded again
@@ -278,27 +282,36 @@
            pos)))
 
 (defn- tee-writer
-  "A writer that passes everything on to `w` and keeps a bounded copy in `sb`. A failure to keep
-   the copy never affects `w`."
-  [^java.io.Writer w ^StringBuilder sb]
-  (let [keep! (fn [^String s] (try (when (< (.length sb) 8192) (.append sb s)) (catch Throwable _ nil)))]
-    (proxy [java.io.Writer] []
-      (write
-        ([x] (if (string? x)
-               (do (.write w ^String x) (keep! x))
-               (if (integer? x)
-                 (do (.write w (int x)) (keep! (str (char x))))
-                 (do (.write w ^chars x) (keep! (String. ^chars x))))))
-        ([x off len] (if (string? x)
-                       (do (.write w ^String x (int off) (int len)) (keep! (subs x off (+ off len))))
-                       (do (.write w ^chars x (int off) (int len)) (keep! (String. ^chars x (int off) (int len)))))))
-      (flush [] (.flush w))
-      (close [] nil))))
+  "A PrintWriter (what *err* is) that passes everything on to `w` and keeps a bounded copy in
+   `sb`. A failure to keep the copy never affects `w`, and code that prints to *err* during the
+   load sees the same kind of writer it would without formwork."
+  ^java.io.PrintWriter [^java.io.Writer w ^StringBuilder sb]
+  (let [keep! (fn [s] (try (when (< (.length sb) 8192) (.append sb ^String s)) (catch Throwable _ nil)))]
+    (java.io.PrintWriter.
+     ^java.io.Writer
+     (proxy [java.io.Writer] []
+       (write
+         ([x] (if (string? x)
+                (do (.write w ^String x) (keep! x))
+                (if (integer? x)
+                  ;; Writer.write(int) writes the low 16 bits, whatever the int
+                  (do (.write w (int x)) (keep! (str (char (bit-and (int x) 0xFFFF)))))
+                  (do (.write w ^chars x) (keep! (String. ^chars x))))))
+         ([x off len] (if (string? x)
+                        (do (.write w ^String x (int off) (int len)) (keep! (subs x off (+ off len))))
+                        (do (.write w ^chars x (int off) (int len)) (keep! (String. ^chars x (int off) (int len)))))))
+       (flush [] (.flush w))
+       (close [] nil))
+     true)))
 
-(defn- warnings [^StringBuilder sb]
+(defn- warnings
+  "The compiler's warnings among what was printed to *err* during a load: Clojure's reflection,
+   performance and boxed-math warnings, and its \"WARNING: …\" lines. Other output (the
+   application's own logging) is not kept."
+  [^StringBuilder sb]
   (try
     (->> (str/split-lines (str sb))
-         (filter #(re-find #"(?i)\bwarning\b" %))
+         (filter #(re-find #"^\s*(?:(?:Reflection|Performance|Boxed math) warning\b|WARNING:)" %))
          (take max-warnings)
          (mapv #(cut (str/trim %) max-warning))
          not-empty)
@@ -331,7 +344,8 @@
   ([path opts f]
    (if (off?)
      (f)
-     (let [file (try (resolve-file path) (catch Throwable _ nil))
+     (let [opts (when (map? opts) (select-keys opts [:ns :note]))
+           file (try (resolve-file path) (catch Throwable _ nil))
            before (when file (file-hash file))
            t0 (System/nanoTime)
            sb (StringBuilder.)
@@ -508,6 +522,14 @@
 (defn- target [to]
   (when (and (map? to) (string? (:session to))) {:session (cut (:session to) 200)}))
 
+(defn- bad-target!
+  "A :to that names no session in the form {:session \"…\"}: what was meant for one session is
+   not sent to whichever agent happens to be there. Counted as dropped; true when so."
+  [to]
+  (when (and (some? to) (nil? (target to)))
+    (failed-report! (ex-info ":to must be {:session \"…\"}" {}))
+    true))
+
 (defn- expires [ttl-s]
   (+ (System/currentTimeMillis) (* 1000 (long (min 3600 (max 1 (or ttl-s default-ttl-s)))))))
 
@@ -521,13 +543,14 @@
    (no known facet, or reporting is off or failed).
 
      opts  {:via \"inspector\"           which tool made it
-            :to {:session \"…\"}          only this agent session may receive it
+            :to {:session \"…\"}          only this agent session may receive it (a :to of
+                                         any other shape: not sent at all)
             :ttl-s 600}                  not delivered after this many seconds (at most 3600)"
   ([address] (pointed! address nil))
   ([address {:keys [via to ttl-s]}]
    (when-not (off?)
      (try
-       (when-let [a (bounded-address address)]
+       (when-let [a (when-not (bad-target! to) (bounded-address address))]
          (emit! :pointer/created (cond-> {:address a :expires-at (expires ttl-s)}
                                    via (assoc :via (cut via max-label))
                                    (target to) (assoc :to (target to)))))
@@ -575,7 +598,7 @@
      opts  {:label \"cart\"   :address {…}   :to {:session \"…\"}   :ttl-s 600}"
   ([value] (show! value nil))
   ([value {:keys [label to ttl-s] :as opts}]
-   (when-not (off?)
+   (when-not (or (off?) (bad-target! to))
      (try
        (let [{:keys [text truncated?]} (try (print-bounded value)
                                             (catch Throwable e

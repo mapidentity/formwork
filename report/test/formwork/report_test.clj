@@ -169,3 +169,32 @@
       (when (contains? (.supportedFileAttributeViews (java.nio.file.FileSystems/getDefault)) "posix")
         (java.nio.file.Files/setPosixFilePermissions (.toPath d) (java.nio.file.attribute.PosixFilePermissions/fromString "rwxrwxrwx"))
         (is (= [] (report/sessions)))))))
+
+(deftest load!-leaves-the-loaded-code-alone
+  ;; found in the security review: *err* was a plain Writer during load!, so code that printed a
+  ;; stack trace to it failed under load! and not without it
+  (let [f (source! "(ns demo.views)\n")]
+    (is (= :ok (report/load! f #(do (.println ^java.io.PrintWriter *err* "x")
+                                    (.printStackTrace (Exception. "shown") ^java.io.PrintWriter *err*)
+                                    (.write ^java.io.Writer *err* (int 0x1F600))
+                                    :ok))))
+    (is (instance? java.io.PrintWriter (report/load! f (fn [] *err*))))
+    (is (= :ok (report/load! f "not a map" (constantly :ok))) "odd options never fail a load")
+    (is (every? #(= :loaded (:status %)) (filter #(= :load/finished (:type %)) (events))))))
+
+(deftest only-compiler-warnings-are-kept
+  (let [f (source! "(ns demo.views)\n")]
+    (report/load! f #(binding [*out* *err*]
+                       (println "Reflection warning, demo/views.clj:3:1 - call to method x can't be resolved.")
+                       (println "WARNING: abs already refers to: #'clojure.core/abs in namespace: demo.views")
+                       (println "app: warning, customer 42 has no address")))
+    (is (= ["Reflection warning, demo/views.clj:3:1 - call to method x can't be resolved."
+            "WARNING: abs already refers to: #'clojure.core/abs in namespace: demo.views"]
+           (:warnings (last (events)))))))
+
+(deftest a-to-without-a-session-sends-nothing
+  (report/watching! {:loader "test"})
+  (is (nil? (report/pointed! {:var "demo.views/x"} {:to "s1"})))
+  (is (nil? (report/show! 1 {:to {:id "s1"}})))
+  (is (string? (report/pointed! {:var "demo.views/x"} {:to {:session "s1"}})))
+  (is (= 2 (:dropped (report/status)))))
