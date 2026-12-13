@@ -26,8 +26,11 @@
 (def ^:private max-segment-read (* 1024 1024))
 (def ^:private max-header 16384)
 (def ^:private max-revisions 8)
+(def ^:private max-files 200)
 (def ^:private max-shares 5)
 (def ^:private max-share-age-ms (* 60 60 1000))
+(def ^:private max-clock-ahead-ms (* 5 60 1000))
+(def ^:private max-unknown-lines 10)
 (def ^:private retention-ms (* 7 24 60 60 1000))
 
 (defn dir [] (str (fs/path (state/base-dir) "loop")))
@@ -47,7 +50,31 @@
   (try (when (fs/regular-file? path) (bytes-hash (Files/readAllBytes (fs/path path))))
        (catch Exception _ nil)))
 
-(defn canonical [path] (try (str (fs/canonicalize path)) (catch Exception _ (str (fs/absolutize path)))))
+(defn canonical
+  "`path` made absolute and resolved, or nil when it is not a path at all (a NUL in it, say)."
+  [path]
+  (try (str (fs/canonicalize path))
+       (catch Exception _ (try (str (fs/absolutize path)) (catch Exception _ nil)))))
+
+(defn- usable-root
+  "A runtime's or session's :root as formwork uses it: canonical, absolute, and neither the file
+   system's root nor the home directory (a process started there would concern every project).
+   nil otherwise."
+  [r]
+  (when (and (string? r) (<= (count r) 4096) (not (str/includes? r "\u0000")))
+    (when-let [c (when (fs/absolute? r) (canonical r))]
+      (when-not (or (= c (canonical "/")) (= c (canonical (System/getProperty "user.home"))))
+        c))))
+
+(defn- usable-watching
+  "A header's :watching with the shapes formwork reads, or nil."
+  [w]
+  (when (map? w)
+    (cond-> {}
+      (string? (:loader w)) (assoc :loader (:loader w))
+      (integer? (:since w)) (assoc :since (:since w))
+      (sequential? (:paths w)) (assoc :paths (vec (filter #(and (string? %) (<= (count %) 1000) (not (str/includes? % "\u0000")))
+                                                          (take 100 (:paths w))))))))
 
 ;; ------------------------------------------------------------------ trust in files
 
@@ -90,8 +117,12 @@
         (and (string? (:runtime h))
              (re-matches #"r[0-9a-f]{16}" (:runtime h))
              (= (str (:runtime h) ".runtime.edn") (str (fs/file-name f)))
-             (string? (:root h)))
-        (assoc h ::file (str f))
+             (integer? (:pid h))
+             (usable-root (:root h)))
+        ;; fields formwork reads are normalised here, so that nothing later trips on their shape
+        (cond-> (assoc h ::file (str f) :root (usable-root (:root h)))
+          (contains? h :watching) (assoc :watching (usable-watching (:watching h)))
+          (not (string? (:process-start h))) (dissoc :process-start))
         :else nil))))
 
 (defn all-runtimes
@@ -111,7 +142,7 @@
    inside the other (a monorepo root and its module, either way round)."
   [root rt-root]
   (let [a (canonical root) b (canonical rt-root)]
-    (or (= a b) (fs/starts-with? a b) (fs/starts-with? b a))))
+    (boolean (and a b (or (= a b) (fs/starts-with? a b) (fs/starts-with? b a))))))
 
 (defn runtimes
   "The runtimes that concern a session at `root`, live or not."
@@ -127,7 +158,9 @@
          (and (fs/starts-with? path root)
               (let [paths (filter string? (:paths (:watching h)))]
                 (or (empty? paths)
-                    (some #(fs/starts-with? path (canonical (fs/path root %))) paths)))))))
+                    (some #(when-let [c (try (canonical (fs/path root %)) (catch Exception _ nil))]
+                             (fs/starts-with? path c))
+                          paths)))))))
 
 (defn- loadable? [path] (boolean (re-find #"\.(clj|cljc|bb)$" (str path))))
 
@@ -142,6 +175,27 @@
        (sort-by first)
        (take-last 2)
        (map second)))
+
+(defn- history-complete?
+  "Can every event of runtime `id` still be read? Not when segments were rotated away or a
+   segment is longer than formwork reads."
+  [id]
+  (try
+    (let [segs (->> (fs/glob (dir) (str id ".*.events"))
+                    (keep (fn [f] (when-let [[_ n] (re-matches (re-pattern (str id "\\.(\\d+)\\.events")) (str (fs/file-name f)))]
+                                    [(parse-long n) f])))
+                    (sort-by first))]
+      (and (or (empty? segs) (= 0 (ffirst segs)))
+           (<= (count segs) 2)
+           (every? #(<= (fs/size (second %)) max-segment-read) segs)))
+    (catch Exception _ false)))
+
+(defn- last-active
+  "When runtime `h` last wrote anything (its header or an event segment), in ms."
+  [h]
+  (try (reduce max 0 (map #(fs/file-time->millis (fs/last-modified-time %))
+                          (cons (::file h) (fs/glob (dir) (str (:runtime h) ".*.events")))))
+       (catch Exception _ Long/MAX_VALUE)))
 
 (defn- tail-lines
   "The complete lines of file `f`, from at most its last `max-segment-read` bytes."
@@ -186,7 +240,8 @@
 
 (defn record!
   "Remembers revisions of `path` (canonical) for the agent session `sid`: `revs` in order, each
-   {:hash h :by :agent|:formwork}; nil hashes and a repeat of the latest one are skipped."
+   {:hash h :by :agent|:command|:formwork} (:command: found changed after a command, which may
+   not have made the change); nil hashes and a repeat of the latest one are skipped."
   [root sid path revs]
   (state/with-lock root
     (let [f (session-file root sid)
@@ -197,7 +252,12 @@
                         (if (or (nil? hash) (= hash (:hash (peek acc)))) acc (conj acc {:hash hash :by by :at now})))
                       old revs)]
       (when (not= old new)
-        (state/write-edn! f (assoc-in s [:files path :revs] (vec (take-last max-revisions new))))))))
+        (let [s (assoc-in s [:files path :revs] (vec (take-last max-revisions new)))
+              ;; bounded: the files the session changed most recently
+              s (if (> (count (:files s)) max-files)
+                  (update s :files #(into {} (take-last max-files (sort-by (fn [[_ v]] (:at (peek (:revs v)) 0)) %))))
+                  s)]
+          (state/write-edn! f s))))))
 
 ;; ------------------------------------------------------------------ the session registry
 
@@ -245,9 +305,9 @@
   [f]
   (when (and (private? f) (<= (fs/size f) max-registry-file))
     (let [e (read-edn-line (slurp (str f)))]
-      (when (and (map? e) (= protocol-version (:v e)) (string? (:session e)) (string? (:root e))
+      (when (and (map? e) (= protocol-version (:v e)) (string? (:session e)) (usable-root (:root e))
                  (integer? (:active-at e)))
-        e))))
+        (assoc e :root (usable-root (:root e)))))))
 
 (defn registered
   "Every session in the registry."
@@ -294,11 +354,22 @@
 
 ;; ------------------------------------------------------------------ claims about revisions
 
-(defn- attributable? [e]
-  (and (= :load/finished (:type e)) (#{:exact :bracketed} (:basis e)) (string? (:hash e)) (string? (:file e))))
+(defn- attributable?
+  "A load that says which text it read, and how it went. Any other status is not understood
+   (loop protocol §5), so it says nothing about the revision."
+  [e]
+  (and (= :load/finished (:type e)) (#{:exact :bracketed} (:basis e)) (string? (:hash e)) (string? (:file e))
+       (#{:loaded :failed} (:status e))))
 
-(defn- loads-of [evs path hash]
-  (filter #(and (attributable? %) (= path (:file %)) (= hash (:hash %))) evs))
+(def ^:private file-re
+  ;; the :file values in a raw event line, as printed EDN strings
+  #":file (\"(?:[^\"\\]|\\.)*\")")
+
+(defn- origin
+  "Who made the file's current text, as formwork knows: :agent (its edit tool) or :command (found
+   changed after one of its commands)."
+  [revs]
+  (or (:by (last (remove #(= :formwork (:by %)) revs))) :agent))
 
 (defn assess
   "Claims about the session's current revisions, with their evidence:
@@ -310,20 +381,35 @@
         files (:files (or session (read-session root sid)))]
     (if (or (empty? rts) (empty? files))
       []
-      (let [hashes (set (for [[_ {:keys [revs]}] files r revs] (:hash r)))
+      (let [wanted (set (map pr-str (keys files)))
+            since (reduce min Long/MAX_VALUE (for [[_ {:keys [revs]}] files] (:at (peek revs) 0)))
+            keep-line (fn [line] (or (str/includes? line ":check/finished")
+                                     (and (str/includes? line ":load/finished")
+                                          (some #(wanted (second %)) (re-seq file-re line)))))
             by-rt (into {} (for [h rts]
                              [(:runtime h)
-                              (events h (fn [line] (or (str/includes? line ":check/finished")
-                                                       (some #(str/includes? line %) hashes))))]))]
+                              ;; a runtime that ended before the oldest of these revisions was
+                              ;; written cannot have reported on any of them
+                              (if (and (not (:live? h)) (< (last-active h) (- since 2000)))
+                                []
+                                (events h keep-line))]))
+            complete (into {} (for [h rts] [(:runtime h) (history-complete? (:runtime h))]))]
         (->>
          (for [[path {:keys [revs]}] (sort-by key files)
                :let [cur (peek revs)
                      disk (content-hash path)]
                claim (if (not= disk (:hash cur))
-                       [{:path path :hash (:hash cur) :state :superseded}]
+                       [{:path path :hash (:hash cur) :state :superseded :origin (origin revs) :gone? (nil? disk)}]
                        (for [h rts
                              :let [evs (by-rt (:runtime h))
-                                   mine (loads-of evs path (:hash cur))
+                                   ;; after A, B and back to A, the load of the first A is not
+                                   ;; this one's: only loads after the session's last different
+                                   ;; text was recorded count (a late report about an older text
+                                   ;; does not hide this one's)
+                                   after (:at (last (remove #(= (:hash cur) (:hash %)) revs)))
+                                   mine (filter #(and (attributable? %) (= path (:file %)) (= (:hash cur) (:hash %))
+                                                      (or (nil? after) (not (integer? (:at %))) (>= (:at %) after)))
+                                                evs)
                                    latest (last mine)]
                              ;; a runtime that ended without reporting this revision says
                              ;; nothing about it, and will not
@@ -332,13 +418,13 @@
                            ;; a revision older than the runtime's watch was loaded, or not, when
                            ;; the application started: nothing says which
                            (and (nil? latest) (< (:at cur 0) (get-in h [:watching :since] 0)))
-                           {:path path :hash (:hash cur) :state :unknown :runtime h :restarted? true}
+                           {:path path :hash (:hash cur) :state :unknown :runtime h :restarted? true :origin (origin revs)}
 
                            (nil? latest)
-                           {:path path :hash (:hash cur) :state :pending :runtime h}
+                           {:path path :hash (:hash cur) :state :pending :runtime h :origin (origin revs)}
 
                            (not (:live? h))
-                           {:path path :hash (:hash cur) :state :unknown :runtime h :event latest}
+                           {:path path :hash (:hash cur) :state :unknown :runtime h :event latest :origin (origin revs)}
 
                            :else
                            (let [check (when (= :loaded (:status latest))
@@ -346,9 +432,11 @@
                                                              (integer? (:after-seq %)) (>= (:after-seq %) (:seq latest)))
                                                        evs)))
                                  batch (when (and (= :failed (:status latest)) (string? (:batch latest))) (:batch latest))]
-                             (cond-> {:path path :hash (:hash cur) :runtime h :event latest
+                             (cond-> {:path path :hash (:hash cur) :runtime h :event latest :origin (origin revs)
                                       :state (cond check :verified (= :failed (:status latest)) :failed :else :loaded)
-                                      :ever-loaded? (boolean (some #(= :loaded (:status %)) mine))}
+                                      ;; "may have loaded": true also when older events are gone
+                                      :ever-loaded? (or (boolean (some #(= :loaded (:status %)) mine))
+                                                        (not (complete (:runtime h))))}
                                check (assoc :check check)
                                batch (assoc :same-reload
                                             (vec (filter #(and (= :load/finished (:type %)) (= batch (:batch %))
@@ -383,9 +471,23 @@
        "pid " (:pid h) ")"))
 
 (defn- error-line [e]
-  (let [{:keys [message line col phase]} (:error e)]
+  (let [{:keys [message line col phase]} (:error e)
+        line (when (and (integer? line) (pos? line)) line)
+        col (when (and (integer? col) (pos? col)) col)]
     (str "Reported by the project: " (quoted message 1000)
          (when line (str " (line " line (when col (str ", column " col)) (when phase (str ", " (quoted phase 40))) ")")))))
+
+(defn- shown-path
+  "A path from a report, relative to `root` when inside it; printed as an EDN string when it holds
+   anything but plain characters, and cut."
+  [root path]
+  (let [r (rel root (str path))]
+    (if (re-matches #"[^\p{Cntrl}\"]{1,300}" r) r (quoted r 300))))
+
+(defn- as-left
+  "How the text in question is named: the agent's own edit, or what a command left."
+  [c]
+  (if (= :command (:origin c)) " as it was after your command" " as you left it"))
 
 (defn- normalized-warning [w] (str/replace (str w) #":\d+(:\d+)?" ""))
 
@@ -403,29 +505,33 @@
 
 (defn describe
   "What the agent reads about claim `c`, or nil."
-  [root {:keys [path state runtime event check same-reload restarted?]}]
+  [root {:keys [path state runtime event check same-reload restarted? origin gone?] :as c}]
   (let [p (rel root path)
+        left (as-left c)
         warnings (when (and event (#{:loaded :verified} state)) (new-warnings runtime event))]
     (case state
-      :loaded (str (app runtime) " loaded " p " as you left it."
+      :loaded (str (app runtime) " loaded " p left "."
                    (when warnings (str "\nNew compiler warnings while it loaded " p ": "
                                        (str/join "; " (map #(quoted % 300) (take 10 warnings))))))
-      :verified (str (app runtime) " loaded " p
-                     " as you left it, and a check passed after that: " (quoted (:name check) 80)
+      :verified (str (app runtime) " loaded " p left
+                     ", and a check passed after that: " (quoted (:name check) 80)
                      (when (:summary check) (str " (" (quoted (:summary check) 300) ")")) ".")
-      :failed (str (app runtime) " failed to load " p
-                   " as you left it. " (error-line event)
+      :failed (str (app runtime) " failed to load " p left "."
+                   (when (= :command origin) " The change may not be your command's: it was found after the command ran.")
+                   " " (error-line event)
                    (when (seq same-reload)
                      (str "\nIn the same reload it also failed to load "
-                          (str/join ", " (map #(rel root (:file %)) (take 5 same-reload)))
+                          (str/join ", " (map #(shown-path root (:file %)) (take 5 same-reload)))
                           " (not changed by you; " (if (next same-reload) "they" "it") " may depend on your change).")))
       :pending (str "The project's loader has not reported " p " yet; you are told when it does.")
       :unknown (if restarted?
                  (str (app runtime) " started watching after your last edit of " p
                       " and has not reported loading it since; whether it runs this version is not known.")
-                 (str "The project's application that reported on " p " as you left it has ended; whether"
+                 (str "The project's application that reported on " p left " has ended; whether"
                       " a running one has this version loaded is not known."))
-      :superseded (str p " changed after your last edit (not by your tools). Loads of it are no longer reported to you.")
+      :superseded (if gone?
+                    (str p " was deleted or moved after your last change to it. Loads of it are no longer reported to you.")
+                    (str p " changed after your last edit (not by your tools). Loads of it are no longer reported to you."))
       nil)))
 
 ;; What the session was last told about a file in a runtime. A claim is new when it differs from
@@ -445,7 +551,12 @@
           fresh (->> (assess root sid {:session s})
                      (remove #(= (told-value %) (get told (told-slot %))))
                      (filter pred))
-          texts (keep #(describe root %) fresh)]
+          [unknown others] ((juxt filter remove) #(= :unknown (:state %)) fresh)
+          texts (concat (keep #(describe root %) others)
+                        (keep #(describe root %) (take max-unknown-lines unknown))
+                        (when (> (count unknown) max-unknown-lines)
+                          [(str "… and " (- (count unknown) max-unknown-lines) " more files you edited: whether the"
+                                " running application has your version of them is not known either.")]))]
       (when (seq fresh)
         (state/write-edn! (session-file root sid)
                           ;; [[slot value] …], the latest 500 files × runtimes
@@ -505,7 +616,10 @@
           (recur))))
     (let [policy (or (:stop cfg) :block)
           ;; every current failure of the agent's own text counts, told before or not
-          blocking (set (filter #(and (= :failed (:state %)) (get-in % [:runtime :live?]) (not (:ever-loaded? %)))
+          ;; only text the agent's edit tool wrote: a change found after a command may be the
+          ;; developer's (the hook cannot tell), so it is reported and never blocks
+          blocking (set (filter #(and (= :failed (:state %)) (= :agent (:origin %))
+                                      (get-in % [:runtime :live?]) (not (:ever-loaded? %)))
                                 (assess root sid)))
           fresh (:claims (updates! root sid {:pred #(not= :pending (:state %))}))
           others (remove #(blocking (dissoc % :ever-loaded?)) (remove blocking fresh))
@@ -544,14 +658,19 @@
 
 (defn- inside? [dir path] (try (fs/starts-with? (canonical path) (canonical dir)) (catch Exception _ false)))
 
+(def ^:private excerpt-files
+  ;; a line is quoted only from source files: never from .env, keys or other data
+  #"\.(clj|cljc|cljs|cljd|bb|edn|js|mjs|cjs|jsx|ts|tsx|css|scss|html|htm|md|sql)$")
+(def ^:private max-excerpt-file (* 1024 1024))
+
 (defn- file-facet
   "The :file facet resolved against the runtime's root: {:path canonical :line :col …} inside
    `boundary`, or nil."
   [h boundary f]
-  (when (and (map? f) (string? (:path f)) (<= (count (:path f)) 1000))
+  (when (and (map? f) (string? (:path f)) (<= (count (:path f)) 1000) (not (str/includes? (:path f) "\u0000")))
     (let [p (if (fs/absolute? (:path f)) (:path f) (str (fs/path (:root h) (:path f))))
           c (canonical p)]
-      (when (and (inside? boundary c) (fs/regular-file? c))
+      (when (and c (inside? boundary c) (fs/regular-file? c))
         (into {:path c} (for [k [:line :col :end-line :end-col]
                               :let [v (get f k)]
                               :when (and (integer? v) (pos? v) (< v 10000000))]
@@ -572,7 +691,9 @@
           others-text (when (seq others)
                         (let [s (binding [*print-length* 20 *print-level* 4] (pr-str others))]
                           (if (> (count s) 600) (str (subs s 0 600) "…") s)))
-          excerpt (when-let [line (:line file)]
+          excerpt (when-let [line (when (and (re-find excerpt-files (str (:path file)))
+                                             (<= (fs/size (:path file)) max-excerpt-file))
+                                    (:line file))]
                     (try
                       (let [text (slurp (:path file))
                             lines (str/split-lines text)
@@ -612,7 +733,7 @@
       (concat
        [(str "- a value the developer shared"
              (when (:label e) (str ", labelled " (quoted (:label e) 80)))
-             (when (string? (:class e)) (str ", of class " (:class e)))
+             (when (string? (:class e)) (str ", of class " (quoted (:class e) 120)))
              (when (:truncated? e) ", cut (printed with limits)")
              ", " (ago (:at e)) ":")]
        (when-let [[a & _] (seq (address-lines root boundary h (:address e)))] [(str "  from " a)])
@@ -666,9 +787,16 @@
                           :when (and (#{:pointer/created :value/shared} (:type e))
                                      (string? (:id e))
                                      (re-matches #"r[0-9a-f]{16}-\d+" (:id e))
-                                     (integer? (:at e))
-                                     (> (min (or (:expires-at e) Long/MAX_VALUE) (+ (:at e) max-share-age-ms)) now)
-                                     (let [to (get-in e [:to :session])] (or (nil? to) (= to (str sid))))
+                                     ;; :at from a clock running ahead could outlive the claim
+                                     (integer? (:at e)) (<= 0 (:at e) (+ now max-clock-ahead-ms))
+                                     (> (min (if (integer? (:expires-at e)) (:expires-at e) Long/MAX_VALUE)
+                                             (+ (:at e) max-share-age-ms))
+                                        now)
+                                     ;; a :to that names no session in a form formwork reads goes to nobody
+                                     (let [to (:to e)]
+                                       (cond (nil? to) true
+                                             (and (map? to) (string? (:session to))) (= (:session to) (str sid))
+                                             :else false))
                                      (not (claimed? (:id e))))]
                       [h e])
                     (sort-by (comp :at second)))
@@ -748,11 +876,27 @@
                         (when (< (:active-at s) (- (System/currentTimeMillis) abandoned-ms)) " — idle, not counted")
                         (when-not (= (canonical root) (:root s)) (str ", in " (rel root (:root s)))))))))))))
 
+(declare cleanup-shared!)
+
 (defn cleanup!
   "Deletes the files of runtimes that ended more than seven days ago, claims older than two hours
    (pointers expire within one), and registry entries of sessions that ended two hours ago or
-   were silent for a day. Never fails."
-  []
+   were silent for a day; with `root`, also that project's per-session loop state unused for
+   seven days. Never fails."
+  ([] (cleanup! nil))
+  ([root]
+   (when root
+     (try
+       (let [d (fs/parent (session-file root "x"))
+             cutoff (- (System/currentTimeMillis) retention-ms)]
+         (when (fs/directory? d)
+           (doseq [f (fs/glob d "*.edn")
+                   :when (< (fs/file-time->millis (fs/last-modified-time f)) cutoff)]
+             (fs/delete-if-exists f))))
+       (catch Exception _ nil)))
+   (cleanup-shared!)))
+
+(defn- cleanup-shared! []
   (try
     (let [d (dir)
           now (System/currentTimeMillis)

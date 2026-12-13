@@ -144,9 +144,17 @@ Common options: --project DIR (default: nearest project root above the current d
 
 (defn- loop-fn
   "A function of formwork.loop, loaded on first use: a hook where no process of any project
-   reports to formwork never loads it (about 25 ms in Babashka)."
+   reports to formwork never loads it (about 25 ms in Babashka). Whatever goes wrong in the loop
+   (a report file it cannot read, say) is noted on stderr and the step returns nil: the rest of
+   the hook (checks, repairs, verification) never depends on it."
   [sym]
-  (requiring-resolve (symbol "formwork.loop" (name sym))))
+  (let [f (requiring-resolve (symbol "formwork.loop" (name sym)))]
+    (fn [& args]
+      (try (apply f args)
+           (catch Exception e
+             (binding [*out* *err*]
+               (println (str "formwork: the live loop skipped a step (" (name sym) "): " (ex-message e))))
+             nil)))))
 
 (defn- loop-present?
   "Has any process ever reported here? One file-system check, without loading formwork.loop."
@@ -185,11 +193,14 @@ Common options: --project DIR (default: nearest project root above the current d
       ((loop-fn 'later!) root (:session opts)))))
 
 (defn- register-session!
-  "Notes in the session registry that the session is active (formwork.loop/register!)."
+  "Notes in the session registry that the session is active (formwork.loop/register!): wherever
+   the loop has been used and is enabled, also before the project's application starts, so that
+   a session opened first still counts when a pointer arrives."
   [opts]
-  ((loop-fn 'register!) (:session opts) (loop-root opts)
-                        {:harness (:harness opts)
-                         :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))}))
+  (when (and (:session opts) (loop-present?) (:enabled (loop-settings (loop-root opts) opts)))
+    ((loop-fn 'register!) (:session opts) (loop-root opts)
+                          {:harness (:harness opts)
+                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))})))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -247,7 +258,8 @@ Common options: --project DIR (default: nearest project root above the current d
         changes (when loop?
                   (vec (for [{:keys [path new]} (take 50 changed)
                              :let [abs ((loop-fn 'canonical) (fs/path root path))]]
-                         {:path abs :revs [{:hash ((loop-fn 'text-hash) new) :by :agent}
+                         ;; found changed after the command: maybe by it, maybe by the developer
+                         {:path abs :revs [{:hash ((loop-fn 'text-hash) new) :by :command}
                                            {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})))]
     {:status (cond (some #(= :unreadable (:status %)) results) :unreadable
                    (some #(= :repaired (:status %)) results) :repaired
@@ -999,8 +1011,8 @@ Common options: --project DIR (default: nearest project root above the current d
       :else
       (case event-name
         "SessionStart" (do (project/snapshot! root)
-                           (when (loop-present?) ((loop-fn 'cleanup!)))
-                           (when @loop? (register-session! opts))
+                           (when (loop-present?) ((loop-fn 'cleanup!) (loop-root opts)))
+                           (register-session! opts)
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
@@ -1021,11 +1033,11 @@ Common options: --project DIR (default: nearest project root above the current d
             formatted
             loop-note
             (when (= "each" @mode) (:text (verify! true)))))
-        "UserPromptSubmit" (when @loop?
-                             (register-session! opts)
-                             (let [{c :context notice :notice} ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))]
-                               (not-empty (cond-> (or (context c) {})
-                                            notice (assoc :systemMessage notice)))))
+        "UserPromptSubmit" (do (register-session! opts)
+                               (when @loop?
+                                 (let [{c :context notice :notice} ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))]
+                                   (not-empty (cond-> (or (context c) {})
+                                                notice (assoc :systemMessage notice))))))
         "SessionEnd" (do (when (and sid (loop-present?))
                            ((loop-fn 'register!) sid (loop-root opts) {:ended? true}))
                          nil)
@@ -1035,7 +1047,7 @@ Common options: --project DIR (default: nearest project root above the current d
         ;; stop in a row (the harness says when it is already continuing because of a stop hook)
         "Stop" (do
                  (auto-format! root opts :finish nil)
-                 (when @loop? (register-session! opts))
+                 (register-session! opts)
                  (when-not (:stop_hook_active event)
                    (let [r (or (verify! false)
                                ;; without automatic verification, still: does every changed file read?

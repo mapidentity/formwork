@@ -154,7 +154,7 @@
                                         [:hookSpecificOutput :additionalContext]))
                            "var demo.core/add")))
       (testing "a session that ends is no longer listed"
-        (let [r (fw dir ["hook"] {:in (json/generate-string {:cwd (str dir) :hook_event_name "SessionEnd" :session_id "qw-1"})})]
+        (let [r (fw dir ["hook"] {:in (json/generate-string {:cwd dir :hook_event_name "SessionEnd" :session_id "qw-1"})})]
           (is (= {:exit 0 :out ""} r) "the hook says nothing and succeeds"))
         (is (= "[\"cc-1\"]" (run-bb "(prn (mapv :session (r/sessions)))")))
         (run-bb "(r/pointed! {:var \"demo.core/add\"} {:via \"again\"})")
@@ -185,3 +185,24 @@
         (is (not (str/includes? (:out r) "project's"))))
       (is (str/includes? (:out (fw dir ["doctor"] {:extra {"FORMWORK_LOOP" "off"}})) "Live loop: disabled"))
       (finally (stop! watcher)))))
+
+(deftest a-session-opened-before-the-application
+  ;; found in the security review: a session was registered only while a process of its project
+  ;; reported, so one opened first did not count when the developer then pointed
+  (let [dir (project! "app" bb-project)
+        registry (fn [] (set (map #(str (fs/file-name %)) (fs/glob (fs/path (loop-dir) "sessions") "*.edn"))))]
+    (fs/create-dirs (loop-dir))
+    (fs/set-posix-file-permissions (loop-dir) "rwx------")
+    (hook dir {:hook_event_name "SessionStart" :session_id "early-1"})
+    (hook dir {:hook_event_name "SessionStart" :session_id "early-2"})
+    (is (= #{"early-1.edn" "early-2.edn"} (registry)) "registered with no application running")
+    (let [watcher (start-watcher! dir)]
+      (try
+        @(p/process {:dir dir :env (env) :out :string :err :out}
+                    "bb" "-cp" report-src "-e"
+                    "(require '[formwork.report :as r]) (r/pointed! {:var \"demo.core/add\"} {:via \"repl\"})")
+        (let [r (hook dir {:hook_event_name "UserPromptSubmit" :session_id "early-1" :prompt "x"})]
+          (is (nil? (get-in r [:json :hookSpecificOutput :additionalContext]))
+              "two sessions, no choice: the pointer is not taken by the first to ask")
+          (is (str/includes? (str (get-in r [:json :systemMessage])) "went to no agent")))
+        (finally (stop! watcher))))))
