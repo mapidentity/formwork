@@ -104,7 +104,9 @@ type Run = { code: number; out: string };
 // reported once, not after every tool call.
 let unavailable: string | undefined;
 
-function formwork(args: string[], cwd: string, opts: { input?: string; timeoutMs?: number; signal?: AbortSignal } = {}): Promise<Run> {
+// `json`: the command answers in JSON on stdout (the hook); its stderr is not mixed in, so that a
+// warning there cannot make the answer unreadable after pointers were already taken
+function formwork(args: string[], cwd: string, opts: { input?: string; timeoutMs?: number; signal?: AbortSignal; json?: boolean } = {}): Promise<Run> {
 	if (unavailable) return Promise.resolve({ code: 127, out: "" });
 	return new Promise((done) => {
 		const [cmd, base] = COMMAND;
@@ -112,7 +114,10 @@ function formwork(args: string[], cwd: string, opts: { input?: string; timeoutMs
 		let out = "";
 		const timer = setTimeout(() => child.kill("SIGKILL"), opts.timeoutMs ?? 120_000);
 		child.stdout.on("data", (d) => (out += d));
-		child.stderr.on("data", (d) => (out += d));
+		child.stderr.on("data", (d) => {
+			if (opts.json) process.stderr.write(d);
+			else out += d;
+		});
 		child.on("error", (e: NodeJS.ErrnoException) => {
 			clearTimeout(timer);
 			if (e.code === "ENOENT") unavailable = BABASHKA_MISSING;
@@ -228,6 +233,7 @@ export default function (pi: ExtensionAPI) {
 		const r = await formwork(["hook", ...registryArgs(ctx as SessionCtx)], ctx.cwd, {
 			input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd, ...sessionField(ctx as SessionCtx) }),
 			timeoutMs: 180_000,
+			json: true,
 		});
 		let message: string | undefined;
 		try {
@@ -351,6 +357,7 @@ export default function (pi: ExtensionAPI) {
 		const r = await formwork(["hook", ...registryArgs(ctx as SessionCtx)], ctx.cwd, {
 			input: JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: ctx.cwd, session_id: id }),
 			timeoutMs: 30_000,
+			json: true,
 		});
 		let context: string | undefined;
 		let notice: string | undefined;
@@ -377,6 +384,7 @@ export default function (pi: ExtensionAPI) {
 			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued, ...sessionField(ctx as SessionCtx) }),
 			timeoutMs: 180_000,
 			signal: ctx.signal,
+			json: true,
 		});
 		tell(ctx);
 		let reason: string | undefined;
