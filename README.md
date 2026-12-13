@@ -258,8 +258,8 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 
 | platform | status |
 |---|---|
-| Linux (x86-64) | tested: unit and end-to-end tests, locally and in CI; Pi 1.9.1 and Claude Code 2.1.346 installed from GitHub and run with a local model |
-| macOS (Apple silicon) | unit and end-to-end tests pass in CI (GitHub's `macos-latest` runner); Pi and Claude Code not tried there |
+| Linux (x86-64) | tested: unit, end-to-end and library tests, locally and in CI; Pi 1.9.1 and Claude Code 2.1.346 installed from GitHub and run with a local model; the live loop in the interactive interfaces of Claude Code, Pi and Qwen Code 0.29.9 |
+| macOS (Apple silicon) | unit, end-to-end and library tests pass in CI (GitHub's `macos-latest` runner); no harness tried there |
 | Windows, WSL | expected to behave as Linux; not tested |
 | Windows, native | not supported in this release |
 

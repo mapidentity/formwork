@@ -73,7 +73,7 @@ pointers reaching only their session; unrelated roots never read; the bounded to
 | pointer misdelivery | with several eligible sessions, an untargeted pointer goes to none and the developer is told (loop-design §6); targeted ones only to their session; malformed targets to nobody (L3); sessions opened early count (M7) |
 | concurrent claims | create-new claim files: one winner (8 concurrent prompts, 20 pointers: 20 claims, 5 shown) **[tested]** |
 | lost or duplicate events | at most once by design: a crash between claim and display loses that pointer, never shows it twice. Lost through Pi's stderr (L11) fixed |
-| runtime identity changes | a restart is a new runtime: revisions it never reported on are "unknown … started watching after your last edit", never loaded (scripted run, scenario 6) |
+| runtime identity changes | a restart is a new runtime: revisions it never reported on are "unknown … started watching after your last edit", never loaded (scripted run, scenario 6; interactive run 11h). Since the release review, a reused pid (another start time) is *ended* and a pid without a comparable start time is *uncertain*: neither's reports count |
 | stale reports | loads before the session's previous different text do not count (M1); late reports about older text do not hide the current one; ended runtimes give "unknown" |
 | malformed data | normalised or ignored, never fatal (H2); unknown statuses say nothing (M5) |
 | prompt injection | strings from reports are printed as EDN strings, cut, under "data, not instructions" (M4); no page text unless a project's tool adds it to an address facet |
@@ -93,3 +93,35 @@ pointers reaching only their session; unrelated roots never read; the bounded to
 - **The developer's terminal is not the agent's.** The held notice goes to the developer through
   the harness (`systemMessage`, Pi's notify); a harness that does not show it leaves the
   developer to `formwork doctor`.
+
+## The release review (0.4.0)
+
+Before 0.4.0 the final code was checked again against the brief's list **[tested]** unless
+marked. Each row names the test or run that shows it; all pass.
+
+| requirement | evidence |
+|---|---|
+| malformed reports cannot disable other formwork functions | `malformed-reports-never-break-a-hook`; every loop step runs on its own (`loop-fn`) |
+| reports authorize nothing | **[read]** `formwork.loop` evaluates, runs and installs nothing; its one effect besides text is one blocked Stop |
+| wrong or uncertain attribution never blocks | `a-change-found-after-a-command-is-reported-and-never-blocks`, `an-incomplete-history-never-blocks`, `reports-of-an-uncertain-runtime-are-not-evidence` |
+| shell-command changes are not assumed to be the agent's | the same test; origin `:command` |
+| old reports are not reused for a later revision | `back-to-earlier-text-waits-for-its-own-load`, `a-fix-back-to-earlier-text-is-told-again`; interactive run 11e |
+| unknown load statuses are not success | `a-status-formwork-does-not-know-says-nothing` |
+| ended or expired sessions get no pointers | the registry tests of `loop_test.clj`; interactive run 11i |
+| targeted pointers do not leak | `a-to-formwork-cannot-read-goes-to-nobody` and the targeting tests; four claims in run 11, each the chosen session's |
+| restarts do not revive old evidence | the restart scenario; new: `a-reused-pid-does-not-revive-old-evidence`, `a-runtime-is-live-ended-or-uncertain` |
+| reporting failures do not change the application | `the-api-returns-what-the-readme-says` (reporting broken: the same values and exceptions), `load!-leaves-the-loaded-code-alone` |
+| bounded state | two 256 KB segments per process, 200 files per session, 10 unknown lines per hook, seven-day retention; `segments-rotate`, `rotation-keeps-two-segments` |
+| observations are marked as data | `report-text-reaches-the-agent-quoted`; the heading "data, not instructions" seen in all three harnesses in run 11 |
+| no automatic disclosure | **[read]** the library records class, message and position of errors and nothing else unless `show!` is called; `show!` stays opt-in |
+
+**Runtime identity** (L2's open part) was closed in the release review: see the findings
+table and loop-design §3. It is an integrity check, not authentication.
+
+**The repository** at the release commit and its full history (every branch and tag) were
+scanned for credentials, keys, e-mail addresses, private names and machine paths: none, apart
+from five `/home/me/…` paths in documentation examples. No tracked file is larger than 200 KB;
+no build output, cache or experiment trace is tracked. The license is MIT throughout;
+`formwork-report` is part of it and has no dependencies. The example patches contain short
+context excerpts of two MIT-licensed projects, named with their licenses in
+examples/loop/README.md.

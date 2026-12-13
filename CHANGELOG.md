@@ -4,11 +4,13 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## 0.4.0 — not released (candidate, for review)
+## 0.4.0 — 2026-12-13
 
-The live loop, Step 0, experimental ([docs/loop-design.md](docs/loop-design.md)). Where no
-process of a project reports through `formwork-report`, formwork behaves as in 0.3.0, apart
-from one more hook per prompt (below).
+The live loop, Step 0, experimental ([docs/loop-design.md](docs/loop-design.md)): the first step
+towards bringing coding agents into Clojure's live development loop. Where no process of a
+project reports through `formwork-report`, formwork behaves as in 0.3.0 (the same hook output,
+step by step), apart from one more hook per prompt (below). Live nREPL attachment is not part of
+this release.
 
 ### Added
 
@@ -20,8 +22,10 @@ from one more hook per prompt (below).
   - `sessions` lists the agent sessions working on the project.
   It writes bounded EDN lines, one file per process, to `~/.cache/formwork/loop/`
   ([docs/loop-protocol.md](docs/loop-protocol.md)). It never throws into the project or changes
-  what the project's code does, and starts no thread. A project uses it as a git dependency at
-  formwork's release tag ([report/README.md](report/README.md)); it has no separate releases.
+  what the project's code does, and starts no thread. A project adds it to its development alias
+  as a git dependency at formwork's release tag, `v0.4.0` (with the tag's SHA, which the Clojure
+  CLI and Babashka require; [report/README.md](report/README.md)). It has no releases, registry
+  or version of its own.
 - **Load results next to the agent's edit.** When a process of the project watches the edited
   file, the edit's hook waits up to 2 s for the project's report. It says whether the agent's
   text loaded or failed (with the project's error), matched by content hash, never by time.
@@ -39,6 +43,9 @@ from one more hook per prompt (below).
 - **Stop**: a failed load of the text the agent's edit tool wrote, in a running process that
   never loaded it, keeps the agent working once (`:loop {:stop :report}` or `:off` to change).
   A change found after a shell command is reported but never blocks: it may be the developer's.
+- **Runtime identity.** A reporting process is identified by its process id and start time.
+  One whose start time cannot be compared is *uncertain*: its reports are not used as evidence,
+  never waited for, and never block. A reused process id cannot revive an old report.
 - `formwork doctor` lists the reporting processes and the known sessions. New settings:
   `:loop` and `FORMWORK_LOOP*`. Hook options `--harness` and `--label`.
 - **Examples** for conj-2026 and parens-to-production, with scripted end-to-end runs
@@ -52,14 +59,25 @@ from one more hook per prompt (below).
 - **Copied hook settings** (Qwen Code's example settings, a hand-made Claude Code configuration)
   need the new `UserPromptSubmit` and `SessionEnd` entries and the `--harness` option for the
   loop. Without them everything else works as before.
+- **Measured against v0.3.0** on identical projects, alternating: every existing hook within a
+  few milliseconds (large project, warm session start 524 → 521 ms); the prompt hook 86–90 ms
+  ([loop-design.md §12](docs/loop-design.md#12-overhead)).
 - **Pi** passes the session id and the harness to every formwork call.
 
 ### Known limitations
 
-- Experimental. Whether the loop makes agents more accurate or the developer faster is not
-  measured; [docs/loop-research-plan.md](docs/loop-research-plan.md) plans how.
+- Experimental. Its capabilities are demonstrated, not shown to make agents more accurate or the
+  developer faster; [docs/loop-research-plan.md](docs/loop-research-plan.md) plans how to
+  measure that.
 - The application and the agent's hooks must run as the same user and resolve the same state
-  directory. The loop is tested on Linux only. On Windows the library writes nothing.
+  directory. On Windows the library writes nothing.
+- Tested on Linux: automated tests, scripted runs in two real projects, and the interactive
+  interfaces of Claude Code, Pi and Qwen Code with a local model. On macOS only the automated
+  tests ran (CI); no harness was used there.
+- Pointers are delivered at most once: one lost between formwork and the model (a hook killed
+  after taking it, a harness dropping hook output) is gone, never repeated.
+- A successful load is not evidence that the change works, that removed definitions are gone,
+  or that a fresh process would load the project; leftover definitions are not detected.
 - The decisions, open questions and limits are in
   [loop-design.md §16](docs/loop-design.md#16-decisions-and-limitations). The security and
   reliability review is in [docs/loop-security-review.md](docs/loop-security-review.md).

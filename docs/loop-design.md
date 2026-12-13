@@ -503,16 +503,24 @@ variation of the load itself (the 40 KB row is faster with `load!`: noise, not a
 
 ## 13. Validation
 
-**Automated tests** **[tested]** (all pass on this branch; `bb test`, `bb test:integration`,
-`bb test:report`, `bb test:pi`):
+**Automated tests** **[tested]** (all pass at the 0.4.0 release; `bb test`, `bb test:integration`,
+`bb test:report`, `bb test:pi`; CI runs them on Linux and macOS, the Pi tests on Linux):
 
 | suite | what | size |
 |---|---|---|
-| `test/formwork/loop_test.clj` | formwork's reader and rules with the library running in the test process | 18 tests, 99 assertions |
-| `report/test/formwork/report_test.clj` | the library alone, in Babashka and on the JVM | 9 tests, 35 assertions, each |
-| `test/formwork/loop_integration_test.clj` | a stand-in watcher process (`test/loop/watcher.clj`, using the library) and the real launcher's hooks | 4 tests, 32 assertions |
+| `test/formwork/loop_test.clj` | formwork's reader and rules with the library running in the test process | 33 tests, 173 assertions |
+| `report/test/formwork/report_test.clj`, `stale_test.clj` | the library alone, in Babashka and on the JVM; the stale-definition fixture | 16 tests, 84 assertions, each |
+| `test/report_dependency.clj` | the library resolved as a git dependency (tag and SHA, `:deps/root`) on the JVM and in Babashka without Java | 12 checks |
+| `test/formwork/loop_integration_test.clj` | a stand-in watcher process (`test/loop/watcher.clj`, using the library) and the real launcher's hooks | 6 tests, 45 assertions |
 | `test/pi/extension_test.mjs`, scenario `live-loop` | the Pi extension through Pi's extension API, with the stand-in watcher | 1 scenario |
-| everything that existed before | unchanged, passing: what existing users get | `bb test` 49 tests / 366 assertions in all; `bb test:integration` 50 / 253 |
+| everything | what existing users get, plus the above | `bb test` 64 tests / 442 assertions in all; `bb test:integration` 53 / 270 |
+
+Two release checks beyond the suites **[tested]**: the same session of hooks against v0.3.0 and
+0.4.0 on copies of one project without the library gives byte-identical output at every step
+(start, prompt, valid edit, repaired edit, diagnostics, a shell command's change, Stop, end); and
+every hook, run as a new user who never ran `formwork setup`, made no network connection
+(`strace`) and wrote nothing outside formwork's state directory, in a project with an uncached
+Maven dependency.
 
 The brief's list, and where each is tested: EDN serialization, unknown versions, partial,
 malformed and oversized lines, duplicate ids (`unknown-versions-malformed-partial-and-duplicate-lines`);
