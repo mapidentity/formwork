@@ -421,13 +421,35 @@ Tested: `monorepo-root-without-a-project-file`, `monorepo-root-with-a-project-fi
 `monorepo-root` and `outside-a-project`. Not yet run inside Claude Code, Qwen Code or Pi with a
 model.
 
+### Two setups, optimized apart **[judgment]**
+
+formwork serves two setups that want different things. Mixing them made the question of
+automatic reloading go back and forth in the review of nrepl-design.md: the evidence for it came
+from one setup, the reasons against it from the other. They are now optimized, measured and
+documented apart.
+
+| | the worker | the development flow |
+|---|---|---|
+| who | a model doing a task alone, such as the local Qwen of the research and of the field report | a person and the agent or agents they work with |
+| environment | one nobody else works in while it runs: a checkout, the managed REPL formwork starts | the person's, while they work in it: their REPL, watcher, editor and running application |
+| loading changed code | formwork's managed REPL reloads it (its measured use: nrepl-design.md, Appendix B) | the project's own tools; formwork never loads |
+| goal | correct code in fewer turns and tokens, fewer unreadable files | a shorter cycle from what the person wants to a change that works in their running application, without breaking what they are doing |
+| measured by | tasks with hidden tests; field reports | acceptance checks on real projects (conj-2026); field reports; the experiment in nrepl-design.md §9 |
+| open work | what small models still get wrong after the 0.3.0 changes above | nrepl-design.md: load reports, pointing, the developer's REPL |
+
+Both use the checks after each edit (repair, clj-kondo findings, nesting notes, formatting),
+verification, configuration and trust; a change there is checked against both. When an agent in
+the flow hands a task to a worker, the worker stays a worker: it works in its own environment and
+returns a change (nrepl-design.md, Open decision 17).
+
 ### Open from the same report
 
 - A REPL that is the project's running process (nREPL), not a second one formwork starts. A design
-  is proposed for review in [nrepl-design.md](nrepl-design.md) (2026-12-13; not implemented). It
-  narrows the first idea noted here. formwork never loads project files into the developer's
-  REPL: that is the job of the project's own tools. Instead, an optional development dependency
-  lets the project's loader report what it loaded and what failed, and formwork's hooks bring
-  the report to the agent next to the edit that caused it (and keep it working at Stop while such
-  a load fails). By default the agent works in its own namespace; a project setting can let it
-  load files itself.
+  for the development flow is proposed for review in [nrepl-design.md](nrepl-design.md)
+  (2026-12-13; not implemented). It narrows the first idea noted here. formwork never loads
+  project files into the developer's REPL: that is the job of the project's own tools. Instead,
+  an optional development dependency lets the project's loader report what it loaded and what
+  failed, and formwork's hooks bring the report to the agent next to the edit that caused it (and
+  keep it working at Stop while such a load fails). The same dependency lets the developer point
+  the agent at code or a value in the running application, attached to their next message. By
+  default the agent works in its own namespace; a project setting can let it load files itself.

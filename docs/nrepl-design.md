@@ -14,6 +14,14 @@ project already runs (DESIGN.md §7, "Open from the same report"). People who wo
 one long-lived process with the application loaded, its data and connections open; formwork's own
 REPL is a second process without any of that.
 
+Scope: **the development flow, not the worker.** formwork serves two setups, optimized and
+measured apart (DESIGN.md §7, "Two setups"). In the first, a model works alone in an environment
+nobody else works in, such as the research's local Qwen in formwork's managed REPL. In the
+second, a person works with one or more agents in the person's own environment. This document is
+about the second. Nothing here changes the first: the managed REPL keeps its automatic reload,
+whose benefit was measured there (Appendix B). Earlier revisions of this document mixed the two:
+the evidence for reloading came from the worker, the reasons against it from the developer's REPL.
+
 ## Summary
 
 - **One more backend, no new tool.** An `nrepl` evaluation runtime behind the existing
@@ -33,6 +41,10 @@ REPL is a second process without any of that.
   report what it loaded and what failed. formwork's hooks bring that report to the agent next
   to the edit that caused it, and its Stop hook keeps the agent working while a load it caused
   fails. This needs no REPL connection, so it can ship first (§5).
+- **The developer points.** The same dependency lets the developer send the agent a place in
+  the code or a value from the running application: from the project's inspector (conj-2026's
+  maps a clicked element to `file:line:col`) or from their REPL. It is attached to the developer's
+  next message; nothing wakes the agent (§5).
 - **What survives and what doesn't.** Deadlines (by interrupt), bounded printing, an output cap,
   error reports and a report of where a call waits all survive. Stopping a busy loop does not
   (only where the developer's JVM allows nREPL's own JVMTI stop), and neither do restarts.
@@ -423,6 +435,8 @@ it; a small development dependency lets it say so.
     when loaded and the namespace. A failure adds the exception class, the message (at most
     1,000 characters) and the file, line and column.
   - The file is rotated at 256 KB.
+  - The library creates it readable by its user only (mode 0600 where the file system has POSIX
+    permissions), because a value the developer sends (below) may hold anything.
   - Both runtimes give what it needs **[tested]**:
     - In Clojure 1.12.8, a failed `load-file` throws a `CompilerException` whose data holds the
       source, line 4, column 9 and phase; the root message is "Unable to resolve symbol:
@@ -467,6 +481,60 @@ it; a small development dependency lets it say so.
 This revises the first idea in DESIGN.md §7 ("reloading the project's way, and first only to
 say 'your change did not load'"). The project's way is the project's own tool, and the report
 tells the agent when the change did not load.
+
+**The other direction: the developer points** **[judgment]**; its benefit is a **[hypothesis]**.
+The loop above runs between the agent and the running application. The developer is the third
+party: they see the application, and today they tell the agent in words what they see ("the
+badge on the recipe card is wrong"), after which the agent searches for the code. The running
+application often knows exactly where that code is.
+
+- **Where a pointer comes from.**
+  - conj-2026's inspector maps a clicked element to its `file:line:col`. `handle-open!` in
+    `dev/dev/editor.clj` confines the path to `src/` and hands the location to the editor over
+    the project's dev socket **[read, at 78d75fc]**. Sending it to the agent instead would be a
+    second gesture there and one call; the project adds it, not formwork.
+  - A more advanced version of conj-2026 uses ClojureStorm, the instrumenting compiler behind
+    FlowStorm, to inspect the whole page, not only Hiccup literals (reported during this review;
+    not read here). There a pointer can carry the code behind any part of the page and the values
+    that made it, which makes the bounds below matter more.
+  - The developer's own REPL, for a value.
+- **Two more calls in the same library**, writing lines of a second kind to the same file:
+
+  ```clojure
+  (report/pointed! path line col)        ; the developer points at code
+  (report/pointed! path line col data)   ; with what the project knows there (element, values)
+  (report/show! value)                   ; the developer sends a value from their REPL
+  ```
+
+  Values are printed with bounded length and depth, at most 4,000 characters, and marked when
+  cut. The project decides what a pointer carries; formwork shows it as data.
+- **Delivered with the developer's next message, not before.** In Claude Code, formwork adds a
+  `UserPromptSubmit` hook, which can add context to the prompt **[read]**. In Pi, the extension
+  already handles `agent_start`, which runs when a prompt starts the agent; whether it can add a
+  message there is to be checked in Pi's extension API, as for Open decision 13. Pointers sent
+  while the agent works wait too: the developer decides when they have finished pointing. Each
+  goes once, to the session the developer writes to next, at most the latest 5 (older ones are
+  counted, not shown):
+  ";; the developer points at src/demo/views.clj:12:5 (from the project's inspector)".
+- **The rules of the loop**, for both directions:
+  - **Only the developer starts a turn.** Reports reach the agent in a turn it is already in
+    (after an edit, at Stop) or with the developer's next message. Nothing wakes it (above).
+  - **Reports are addressed.** Load reports go to the agent for loads of its own edits, matched
+    by file and modification time, so a later save of the same file by the developer is not
+    pinned on the agent. What the developer sends goes to the agent. The developer's own loads
+    stay the developer's.
+  - **Nothing is pushed into the developer's tools.** The agent's values wait in its namespace
+    for the developer to look at. It does not `tap>` them: that would also run the tap functions
+    the project installed (Portal and the like).
+  - **What reaches the agent reaches the model's provider.** A value the developer sends is
+    their choice. The application's own errors, a later use (Open decision 16), would need
+    opt-in and bounds, because they can carry request data and tokens.
+- **Where ClojureStorm records everything that runs**, the agent's evaluations in the
+  developer's process may be recorded too, and appear in the developer's FlowStorm next to their
+  own. That is to be checked against the advanced conj-2026 before attaching to such a REPL
+  **[hypothesis]**.
+- **What it should save:** the agent's search for the code behind a problem the developer
+  describes. §9 proposes how to measure that.
 
 **Sessions** **[tested]** for the facts, **[judgment]** for the choice:
 - **One connection and one cloned session per call,** closed at the end of the call. An
@@ -741,7 +809,8 @@ invite it to try.
 | loading levels | default: no load is sent; `(require 'x :reload)`, `load-file`, a `defn` with `ns` naming a project namespace, `in-ns` and `alter-var-root` are refused, naming the setting; a plain `require` of a loaded namespace runs; the note lists changed files. `:agent`: loading forms and definitions run. `:agent` from an untrusted `.formwork.edn` counts as `:none` and `doctor` says why; trusted, it applies; the file changed, it needs trust again; from the user configuration it applies | fake, JVM |
 | the report library | `watching!`, `loaded!` and `failed!` append bounded lines at the path `formwork.state` computes, under `FORMWORK_STATE_DIR`, `XDG_CACHE_HOME` and the home default; the file is rotated; a failure carries class, message, file, line and column | JVM, bb |
 | delivering reports | a live watching process and an edit: the hook waits, and a failure appears next to the edit with dependents that failed in the same load; a success as one line; a report later than the wait at the next hook; no live process (dead pid, none reported): no wait; a report on a file the agent did not change: not shown; Stop with a failed load of an agent-changed file: blocks once, not while `stop_hook_active`; the same through Pi | fake |
-| conj-2026, as an acceptance check | at commit 78d75fc plus the three report calls, run as an unprivileged user: an agent edit with a misspelt symbol in a view gets the loader's failure with line and column next to the edit; the fix gets "loaded by the project"; the view keeps its `data-src` attributes on the page; formwork sent no load; the agent's `(require 'demo.views :reload)` is refused | JVM |
+| pointing | `pointed!` and `show!` append bounded lines, the file is mode 0600; a pointer arrives with the next prompt (Claude Code `UserPromptSubmit`, Pi), not after an edit or at Stop; it goes to one session, once; more than 5 waiting: the latest 5 and a count; a huge or infinite value is cut and marked | JVM, bb |
+| conj-2026, as an acceptance check | at commit 78d75fc plus the three report calls, run as an unprivileged user: an agent edit with a misspelt symbol in a view gets the loader's failure with line and column next to the edit; the fix gets "loaded by the project"; the view keeps its `data-src` attributes on the page; formwork sent no load; the agent's `(require 'demo.views :reload)` is refused; with one more call in `handle-open!`, a click on an element arrives as its `file:line:col` with the next prompt and not before | JVM |
 
 **A real-model experiment** (proposed; not to be run without a decision, like the research's):
 - **Question:** does evaluating in the developer's REPL help an agent, and what does it cost in
@@ -771,6 +840,10 @@ invite it to try.
   - evaluations of stale code (from the evaluation log and the file index);
   - refused forms.
 - **Also:** pass rate, output tokens, wall time, unreadable-file turns.
+- **Pointing**, separately: tasks phrased as a developer sees the problem on the page ("the badge
+  shows the wrong count"), in conj-2026 and one other server-rendered project, each given with
+  and without the pointer the inspector would send. Measure: turns until the agent's first edit
+  at the right place, and pass rate.
 - **Size:** at least 20 runs per arm and task set. 8 per arm measured nothing in the research's Pi
   comparison. The stopping rule is fixed before the first run.
 
@@ -780,8 +853,9 @@ Each step lands with its tests and documentation. Sizes are estimates.
 
 0. **Load reports, first and on their own** (§5): the library (~80 lines, JVM and Babashka,
    with its tests); reading the reports and delivering them in the hooks and the Pi extension
-   (~150 lines); the Stop rule; the `doctor` line; the conj-2026 acceptance check. It needs
-   nothing below.
+   (~150 lines); the Stop rule; the `doctor` line; the conj-2026 acceptance check. Then
+   pointing (§5): `pointed!` and `show!` (~30 lines), the `UserPromptSubmit` hook and Pi (~60
+   lines), the click check on conj-2026. It needs nothing below.
 1. **Client** (`formwork.nrepl`, ~300 lines): connect, `describe`, `clone`, `eval` (form by
    form, print options and quota), `interrupt` on the same connection, `close`, `ls-sessions`,
    wall-clock deadline, output cap, routing replies by id. Unit tests against the fake server.
@@ -863,6 +937,15 @@ Each with a recommendation.
     - **Later uses of the same file.** A test watcher (kaocha) and the application's own errors
       could report the same way. formwork would then no longer run tests the project already
       runs.
+    - **Pointing.** In step 0, with the load reports (recommended: same library and file, and the
+      clearest test of the loop with the developer in it), or later.
+    - **Where a pointer goes** when several agent sessions are open in the project: to the one
+      the developer writes to next (recommended), or to all of them.
+17. **Workers inside the flow.** An agent the developer works with may hand a task to a worker,
+    such as a local model. The worker works in its own environment (a worktree, its own managed
+    REPL) and returns a change (recommended: it is then optimized as a worker, and the developer's
+    REPL sees only the agents the developer works with). Or it shares the developer's REPL at the
+    `:none` level.
 
 ## Appendix A: the probe (2026-12-13)
 
@@ -901,7 +984,9 @@ on one machine.
 ## Appendix B: the reload counts (2026-12-13)
 
 These are offline counts over the research repository's recorded runs (`results/*/*/*/*/trace.jsonl`,
-every configuration with `clj_eval`). They use no model calls and no evaluation.
+every configuration with `clj_eval`). They use no model calls and no evaluation. The runs are the
+worker setup of the scope note at the top: the research's local Qwen model, working alone in
+formwork's managed REPL.
 
 - **Automatic reloads.** An evaluation counts as following an automatic reload when its result
   carries the managed REPL's `;; reloaded …` or `;; RELOAD FAILED for …` line.
