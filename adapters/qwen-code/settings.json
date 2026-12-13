@@ -5,6 +5,10 @@
       { "hooks": [ { "type": "command", "name": "formwork-session-start",
                      "command": "formwork hook", "timeout": 60 } ] }
     ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "name": "formwork-prompt",
+                     "command": "formwork hook", "timeout": 30 } ] }
+    ],
     "PostToolUse": [
       { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [ { "type": "command", "name": "formwork-post-tool",

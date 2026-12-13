@@ -15,7 +15,12 @@
 //     now passing, does not load, hangs) appended to that tool result; formatting of the
 //     changed forms after an edit, after a turn, or when the agent finishes;
 //   * when switched on: tools `clj_eval` (persistent project REPL with safe reload) and
-//     `clj_test` (fresh-process test run, condensed report), and the form-level tools.
+//     `clj_test` (fresh-process test run, condensed report), and the form-level tools;
+//   * where a process of the project reports to formwork (the formwork-report library; see
+//     docs/loop-design.md): after an edit, whether the project's own loader loaded the agent's
+//     text (appended to the tool result); with the user's next prompt, what the developer pointed
+//     at or shared through the project's tools; and before stopping, a failed load of the agent's
+//     own text, as the Stop hook does.
 //
 // Settings come from formwork itself (`formwork config --json`), with the same precedence
 // as every other adapter: environment (FORMWORK_VERIFY, FORMWORK_TOOLS, FORMWORK_FORMAT_AUTO,
@@ -123,6 +128,18 @@ function formwork(args: string[], cwd: string, opts: { input?: string; timeoutMs
 }
 
 const text = (s: string) => [{ type: "text" as const, text: s }];
+
+// The session's id, which formwork uses to tell this agent's edits from other sessions' (and to
+// deliver a pointer to one session only).
+type SessionCtx = { sessionManager?: { getSessionId?: () => string | undefined } };
+const sessionOf = (ctx: SessionCtx): string[] => {
+	try {
+		const id = ctx.sessionManager?.getSessionId?.();
+		return id ? ["--session", id] : [];
+	} catch {
+		return [];
+	}
+};
 
 export default function (pi: ExtensionAPI) {
 	const loaded = loadSettings(process.cwd());
@@ -235,7 +252,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	// The check that belongs to one tool result: its note, or "" when there is nothing to say.
-	const check = async (event: { toolName: string; input: unknown; isError: boolean; content: unknown[] }, cwd: string, signal?: AbortSignal): Promise<string> => {
+	const check = async (
+		event: { toolName: string; input: unknown; isError: boolean; content: unknown[] },
+		cwd: string,
+		session: string[],
+		signal?: AbortSignal,
+	): Promise<string> => {
 		const path = clojurePath(event, cwd);
 		if (path) {
 			const left = Math.max(0, (pending.get(path) ?? 1) - 1);
@@ -246,14 +268,14 @@ export default function (pi: ExtensionAPI) {
 			before.delete(path);
 			if (!dirty.has(path)) return "";
 			dirty.delete(path);
-			const args = old === undefined ? ["after-edit", path] : ["after-edit", path, "--before", "-"];
+			const args = old === undefined ? ["after-edit", path, ...session] : ["after-edit", path, "--before", "-", ...session];
 			const note = (await formwork(args, cwd, { input: old, signal })).out;
 			if (FORMAT !== "edit") return note;
-			return [note, formatted(await formwork(["format", path], cwd, { signal }))].filter((n) => n).join("\n\n");
+			return [note, formatted(await formwork(["format", path, ...session], cwd, { signal }))].filter((n) => n).join("\n\n");
 		}
 		if (!PROJECT || READ_ONLY.has(event.toolName) || event.toolName === "edit" || event.toolName === "write") return "";
 		if ([...pending.values()].some((n) => n > 0)) return ""; // an edit in this turn is still running
-		const note = (await formwork(["after-command"], cwd, { signal })).out;
+		const note = (await formwork(["after-command", ...session], cwd, { signal })).out;
 		if (event.toolName === "bash") {
 			// the agent ran the tests itself: remember what it saw instead of running them again
 			const output = event.content.map((c) => (c as { text?: string }).text ?? "").join("\n");
@@ -268,12 +290,12 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_result", async (event, ctx) => {
 		settled.add(event.toolCallId);
 		const last = batchTotal > 0 && settled.size >= batchTotal;
-		const running = check(event, ctx.cwd, ctx.signal);
+		const running = check(event, ctx.cwd, sessionOf(ctx as SessionCtx), ctx.signal);
 		checks.add(running);
 		const notes = [await running];
 		if (last && (VERIFY || FORMAT === "batch")) {
 			await Promise.allSettled([...checks]); // repairs of sibling results come first
-			if (FORMAT === "batch") notes.push(formatted(await formwork(["format"], ctx.cwd, { signal: ctx.signal })));
+			if (FORMAT === "batch") notes.push(formatted(await formwork(["format", ...sessionOf(ctx as SessionCtx)], ctx.cwd, { signal: ctx.signal })));
 			if (VERIFY) notes.push((await formwork(["verify"], ctx.cwd, { timeoutMs: 150_000, signal: ctx.signal })).out);
 		}
 		tell(ctx);
@@ -288,10 +310,32 @@ export default function (pi: ExtensionAPI) {
 	// a changed file does not read, or automatic verification finds tests failing, the agent is
 	// told and continues. Once: the next stop in a row is let through, as `stop_hook_active`
 	// does in Claude Code.
+	// With the user's prompt (never one an extension or the harness sends): what the developer
+	// pointed at or shared through the project's own tools since, and what the project's loader
+	// reported about the agent's edits — Claude Code's UserPromptSubmit hook. One message.
+	pi.on("before_agent_start", async (event, ctx) => {
+		if ((event as { messageType?: string }).messageType !== "user") return;
+		const id = sessionOf(ctx as SessionCtx)[1];
+		if (!id) return;
+		const r = await formwork(["hook"], ctx.cwd, {
+			input: JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: ctx.cwd, session_id: id }),
+			timeoutMs: 30_000,
+		});
+		let context: string | undefined;
+		try {
+			context = r.out ? JSON.parse(r.out)?.hookSpecificOutput?.additionalContext : undefined;
+		} catch {
+			context = undefined;
+		}
+		if (typeof context !== "string" || !context) return;
+		return { message: { customType: "formwork", content: context, display: true } };
+	});
+
 	let continued = false;
 	pi.on("agent_before_settle", async (event, ctx) => {
+		const id = sessionOf(ctx as SessionCtx)[1];
 		const r = await formwork(["hook"], ctx.cwd, {
-			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued }),
+			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued, ...(id ? { session_id: id } : {}) }),
 			timeoutMs: 180_000,
 			signal: ctx.signal,
 		});
@@ -416,7 +460,7 @@ export default function (pi: ExtensionAPI) {
 				code: Type.String({ description: "The complete new form(s) that replace it" }),
 			}),
 			async execute(_id, params, signal, _onUpdate, ctx) {
-				const r = await formwork(["replace-form", params.path, params.name], ctx.cwd, { input: params.code, signal });
+				const r = await formwork(["replace-form", params.path, params.name, ...sessionOf(ctx as SessionCtx)], ctx.cwd, { input: params.code, signal });
 				return { content: text(r.out), details: { exit: r.code }, isError: r.code !== 0 };
 			},
 		});
@@ -438,7 +482,7 @@ export default function (pi: ExtensionAPI) {
 			}),
 			async execute(_id, params, signal, _onUpdate, ctx) {
 				const where = params.before ? ["--before", params.before] : params.after ? ["--after", params.after] : [];
-				const r = await formwork(["insert-form", params.path, ...where], ctx.cwd, { input: params.code, signal });
+				const r = await formwork(["insert-form", params.path, ...where, ...sessionOf(ctx as SessionCtx)], ctx.cwd, { input: params.code, signal });
 				return { content: text(r.out), details: { exit: r.code }, isError: r.code !== 0 };
 			},
 		});
