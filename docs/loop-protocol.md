@@ -55,8 +55,18 @@ its watcher. It gets a random id when the library is first used in that process:
  :watching      {:loader "dev.watcher" :paths ["src" "dev"] :since 1765656073002}}
 ```
 
-- **Liveness.** A runtime is live while a process with `:pid` runs and has the same start time.
-  The start time keeps a reused process id from passing for the old process.
+- **Liveness.** Readers distinguish three cases:
+  - **live**: a process with `:pid` runs and its start time equals `:process-start`;
+  - **ended**: no process has that pid, or the one that has it started at another time (the
+    pid was reused);
+  - **uncertain**: the pid runs, but the header has no `:process-start` (the producer's platform
+    gave none) or the reader's system gives none for the running process. Such a process cannot
+    be told apart from a later one with the same pid. Its reports are never evidence about the
+    running application: they are not waited for, not reported as loaded or failed, and never
+    block.
+
+  The start time keeps a reused process id from passing for the old process. It is an
+  evidence-integrity check, not authentication: any process of the same user can write a header.
 - **Watching.** `:watching` says that the process loads changed files by itself, from the given
   paths (relative to `:root`; none listed means all of `:root`). Only a live, watching runtime
   makes formwork wait for a load report after an edit (loop-design.md §5).

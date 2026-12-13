@@ -83,7 +83,15 @@ The last one is the **current** revision of that file for the session, as long a
 disk still has that content. At most 8 revisions per file are kept.
 
 **A runtime** is one reporting process, identified by a random id, with its process id and
-start time (loop-protocol.md §2). A restart is a new runtime.
+start time (loop-protocol.md §2). A restart is a new runtime. A runtime is **live** when its pid
+runs and started when the header says, **ended** when not (also when the pid was reused by a
+later process), and **uncertain** when the pid runs but no start time can be compared (the
+header has none, or the system gives none). An uncertain runtime is treated as one whose word
+about the running application cannot be trusted: its reports give *unknown*, never *loaded* or
+*failed*; formwork does not wait for it and it never blocks Stop. It degrades the loop rather
+than guessing. **[judgment]** Start times are read through Java's `ProcessHandle`: available
+on Linux in Babashka and on the JVM (tested); on macOS the automated tests pass in CI, which is
+not a test of interactive use there.
 
 **An observation** is a `:load/finished` event: runtime, `:seq`, file, hash, basis, outcome.
 

@@ -669,3 +669,62 @@
     (let [c (prompt root "s1")]
       (is (str/includes? c ".env:1") "the place is shown")
       (is (not (str/includes? c "hunter2")) "its text is not"))))
+
+;; ------------------------------------------------------------------ runtime identity
+
+(defn- failed-load-of
+  "A raw :load/finished event of runtime `id`: `text` of `rel` failed to load."
+  [id root rel text]
+  {:v 1 :id (str id "-1") :type :load/finished :runtime id :seq 1 :at (System/currentTimeMillis)
+   :file (path root rel) :hash (loop/text-hash text) :basis :exact :status :failed
+   :error {:message "Unable to resolve symbol: g" :line 2 :col 1}})
+
+(deftest a-runtime-is-live-ended-or-uncertain
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        liveness #(into {} (map (juxt :runtime :liveness) (loop/runtimes root)))
+        dead-pid (let [p (.start (ProcessBuilder. ^java.util.List ["true"]))] (.waitFor p) (.pid p))]
+    (fake-runtime! "r00000000000000c1" root {} [])                                        ; this process, its start
+    (fake-runtime! "r00000000000000c2" root {:process-start nil} [])                       ; no start time
+    (fake-runtime! "r00000000000000c3" root {:process-start "2001-01-01T00:00:00Z"} [])    ; the pid was reused
+    (fake-runtime! "r00000000000000c4" root {:pid dead-pid} [])                            ; the process ended
+    (is (= {"r00000000000000c1" :live "r00000000000000c2" :uncertain
+            "r00000000000000c3" :ended "r00000000000000c4" :ended}
+           (liveness)))
+    (is (= [true false false false] (map #(:live? (first (filter (fn [h] (= % (:runtime h))) (loop/runtimes root))))
+                                         ["r00000000000000c1" "r00000000000000c2" "r00000000000000c3" "r00000000000000c4"])))
+    (testing "a system that gives no start time for the running process: uncertain, never live"
+      (with-redefs-fn {#'formwork.loop/started-at (constantly nil)}
+        #(is (= :uncertain (get (liveness) "r00000000000000c1")))))))
+
+(deftest reports-of-an-uncertain-runtime-are-not-evidence
+  ;; a header with a pid and no process start: the process now running with that pid may be a
+  ;; later one; its old report must not stand for the running application, wait or block
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        text "(ns a)\n(def x (g))\n"
+        id "r00000000000000d1"]
+    (agent-edit! root "s1" "src/a.clj" text)
+    (fake-runtime! id root {:process-start nil} [(failed-load-of id root "src/a.clj" text)])
+    (let [[c] (loop/assess root "s1")]
+      (is (= :unknown (:state c)) "not failed")
+      (is (:uncertain? c)))
+    (let [t0 (System/currentTimeMillis)
+          r (loop/stop! root "s1" {:wait-ms 2000})]
+      (is (nil? (:block r)) "never blocks")
+      (is (str/includes? (:report r) "cannot tell whether the process now running with that pid is the same one"))
+      (is (< (- (System/currentTimeMillis) t0) 1500) "nothing to wait for: it is not known to be watching"))))
+
+(deftest a-reused-pid-does-not-revive-old-evidence
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})
+        text "(ns a)\n(def x (g))\n"
+        id "r00000000000000e1"]
+    (agent-edit! root "s1" "src/a.clj" text)
+    ;; a header and a failure written by an earlier process that had this pid
+    (fake-runtime! id root {:process-start "2001-01-01T00:00:00Z"} [(failed-load-of id root "src/a.clj" text)])
+    (let [[c] (loop/assess root "s1")]
+      (is (= :unknown (:state c)))
+      (is (not (:uncertain? c)) "known to have ended"))
+    (is (nil? (:block (loop/stop! root "s1" {:wait-ms 0}))))
+    (testing "the same report from the process that is running now is evidence"
+      (fake-runtime! "r00000000000000e2" root {} [(failed-load-of "r00000000000000e2" root "src/a.clj" text)])
+      (is (some #(= :failed (:state %)) (loop/assess root "s1")))
+      (is (:block (loop/stop! root "s1" {:wait-ms 0}))))))

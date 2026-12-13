@@ -102,11 +102,25 @@
   (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) .info .startInstant (.orElse nil) str)
        (catch Exception _ nil)))
 
-(defn- alive? [{:keys [pid process-start]}]
-  (boolean (and (integer? pid)
-                (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.isAlive))
-                     (catch Exception _ false))
-                (or (nil? process-start) (= process-start (started-at pid))))))
+(defn- liveness
+  "What can be known of the process that wrote header `h`:
+   :live       its pid runs, and that process started when the header says;
+   :ended      no process has that pid, or the one that has it started at another time (the pid
+               was reused by a later process);
+   :uncertain  the pid runs, but the header has no start time, or this system does not give one
+               for the running process: it cannot be told apart from a later process that got
+               the same pid. Its reports are never taken as evidence about the running process."
+  [{:keys [pid process-start]}]
+  (let [running? (and (integer? pid)
+                      (try (boolean (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.isAlive)))
+                           (catch Exception _ false)))]
+    (cond
+      (not running?) :ended
+      (not (string? process-start)) :uncertain
+      :else (let [now (started-at pid)]
+              (cond (nil? now) :uncertain
+                    (= now process-start) :live
+                    :else :ended)))))
 
 (defn- read-header [f]
   (when (and (private? f) (<= (fs/size f) max-header))
@@ -126,8 +140,9 @@
         :else nil))))
 
 (defn all-runtimes
-  "Every runtime in the loop directory: headers with :live? (and ::skipped entries for headers of
-   an unknown protocol version). Empty when the directory does not exist or is not private."
+  "Every runtime in the loop directory: headers with :liveness (:live, :ended or :uncertain) and
+   :live? (true only when :live), and ::skipped entries for headers of an unknown protocol
+   version. Empty when the directory does not exist or is not private."
   []
   (let [d (dir)]
     (if-not (private? d true)
@@ -135,7 +150,7 @@
       (vec (for [f (fs/glob d "*.runtime.edn")
                  :let [h (read-header f)]
                  :when h]
-             (if (::skipped h) h (assoc h :live? (alive? h))))))))
+             (if (::skipped h) h (let [l (liveness h)] (assoc h :liveness l :live? (= :live l)))))))))
 
 (defn- related?
   "Does a runtime with root `rt-root` concern a session at `root`? The same directory, or one
@@ -423,8 +438,11 @@
                            (nil? latest)
                            {:path path :hash (:hash cur) :state :pending :runtime h :origin (origin revs)}
 
+                           ;; ended, or not known to be the process that reported: its report
+                           ;; says nothing about what runs now
                            (not (:live? h))
-                           {:path path :hash (:hash cur) :state :unknown :runtime h :event latest :origin (origin revs)}
+                           {:path path :hash (:hash cur) :state :unknown :runtime h :event latest :origin (origin revs)
+                            :uncertain? (= :uncertain (:liveness h))}
 
                            :else
                            (let [check (when (= :loaded (:status latest))
@@ -505,7 +523,7 @@
 
 (defn describe
   "What the agent reads about claim `c`, or nil."
-  [root {:keys [path state runtime event check same-reload restarted? origin gone?] :as c}]
+  [root {:keys [path state runtime event check same-reload restarted? origin gone? uncertain?] :as c}]
   (let [p (rel root path)
         left (as-left c)
         warnings (when (and event (#{:loaded :verified} state)) (new-warnings runtime event))]
@@ -524,9 +542,15 @@
                           (str/join ", " (map #(shown-path root (:file %)) (take 5 same-reload)))
                           " (not changed by you; " (if (next same-reload) "they" "it") " may depend on your change).")))
       :pending (str "The project's loader has not reported " p " yet; you are told when it does.")
-      :unknown (if restarted?
+      :unknown (cond
+                 restarted?
                  (str (app runtime) " started watching after your last edit of " p
                       " and has not reported loading it since; whether it runs this version is not known.")
+                 uncertain?
+                 (str "A process of the project (pid " (:pid runtime) ") reported on " p left
+                      ", but formwork cannot tell whether the process now running with that pid is the same one"
+                      " (no process start time to compare); whether a running application has this version is not known.")
+                 :else
                  (str "The project's application that reported on " p left " has ended; whether"
                       " a running one has this version loaded is not known."))
       :superseded (if gone?
@@ -855,7 +879,11 @@
        (for [h rts
              :let [last-load (last (filter #(= :load/finished (:type %)) (events h #(str/includes? % ":load/finished"))))]]
          (str "  " (if (get-in h [:watching :loader]) (pr-str (get-in h [:watching :loader])) "a process")
-              " (pid " (:pid h) ", " (if (:live? h) "running" "ended") ", root " (rel root (:root h))
+              " (pid " (:pid h) ", " (case (:liveness h)
+                                       :live "running"
+                                       :uncertain "pid in use, identity not known: its reports are not used as evidence"
+                                       "ended")
+              ", root " (rel root (:root h))
               (when-let [ps (seq (get-in h [:watching :paths]))] (str ", watching " (str/join ", " ps)))
               ")"
               (when last-load

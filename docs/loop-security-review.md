@@ -43,7 +43,7 @@ this document says how well the code keeps them.
 | M6 | hook cost grew with files edited × lines read (review's worst case: prompt 4.1 s, Stop 12.0 s) | fixed `cc89ec8`: one match per line, ended runtimes skipped when they cannot concern a revision, 200 files per session, old session state deleted (0.34 s, 0.6 s) **[measured]** |
 | M7 | a session opened before the application was not registered, so a pointer could go to the other one | fixed `cc89ec8`: registered wherever the loop has been used and is enabled |
 | L1 | re-creating the library's namespace in a process could leave two runtimes | the lock is now kept like the runtime (`7e5551d`); a copied library under another name is still a second runtime: documented |
-| L2 | a relative root, or one at `/` or the home directory, related a runtime to every project; a missing `:process-start` makes pid reuse undetectable | roots fixed `cc89ec8`; a header without `:process-start` is still trusted by pid alone (the library always writes it) |
+| L2 | a relative root, or one at `/` or the home directory, related a runtime to every project; a missing `:process-start` makes pid reuse undetectable | roots fixed `cc89ec8`; since the release review, a runtime whose start time cannot be compared is *uncertain*: its reports are not evidence, are not waited for and never block (loop-design §3) |
 | L3 | a `:to` of the wrong shape was treated as untargeted (by the reader, and dropped silently by the library) | fixed `cc89ec8`, `7e5551d`: goes to nobody |
 | L4 | pointers with only `:element`, `:trace`, `:db` or `:value` facets are never shown | open: the protocol keeps them for later tools; documented |
 | L5 | a producer clock running ahead could make a pointer outlive its claim | fixed `cc89ec8`: `:at` more than five minutes ahead is ignored |
@@ -86,7 +86,7 @@ pointers reaching only their session; unrelated roots never read; the bounded to
 
 ## What is left
 
-- **L4, L8, L2's `:process-start`** as above.
+- **L4 and L8** as above.
 - **Same-user writers are trusted to the extent of their reports.** A same-user process can
   fabricate any report; formwork limits what a report can do (nothing but text and one blocked
   Stop for text the agent wrote), not who can write one.
