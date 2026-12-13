@@ -1,6 +1,6 @@
 # The live development loop, Step 0: design
 
-Status: **Step 0, experimental** (the 0.4.0 candidate, branch `loop-step0`, 2026-12-13). The wire format is
+Status: **Step 0, experimental**, released in formwork 0.4.0. The wire format is
 specified in [loop-protocol.md](loop-protocol.md). Claims are labelled as in
 [DESIGN.md](DESIGN.md): **[measured]**, **[tested]**, **[read]**, **[judgment]**,
 **[hypothesis]**. Results of the implementation are in §13 and §14.
@@ -593,13 +593,15 @@ formwork carries it to the agent.
    copy of the state-directory rule, `formwork.loop` loaded lazily.
 3. **Stale definitions** are reported, not repaired: formwork never resets the runtime or
    removes vars (§4, five levels of evidence).
-4. **nREPL** policies are adopted for a later step ([nrepl-design.md](nrepl-design.md)); no
+4. **nREPL** policies are adopted for the next phase ([nrepl-design.md](nrepl-design.md)); no
    live attachment is built.
-5. **Releases.** 0.3.0 was published without Step 0. Step 0 is the 0.4.0 candidate on this
-   branch, experimental, with the defaults of existing users unchanged where no project reports
-   ([releases/v0.4.0.md](releases/v0.4.0.md)); it is not published until reviewed.
+5. **Releases.** 0.3.0 was published without Step 0. Step 0 is released in 0.4.0,
+   experimental, with the defaults of existing users unchanged where no project reports
+   ([releases/v0.4.0.md](releases/v0.4.0.md)).
    `formwork-report` is distributed as a git dependency at formwork's release tags, with no
    registry, jar or version of its own (§10).
+6. **Runtime identity** (release review): a process whose start time cannot be compared is
+   *uncertain*, and its reports are not evidence (§3).
 
 **Open:**
 1. **Evidence of leftover definitions.** After a load, the library could list the vars of that

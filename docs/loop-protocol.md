@@ -1,6 +1,6 @@
 # The loop protocol (version 1)
 
-Status: **Step 0, experimental** (the 0.4.0 candidate, branch `loop-step0`, 2026-12-13). This is the specification of
+Status: **Step 0, experimental**, released in formwork 0.4.0. This is the specification of
 what a project's development tools write and what formwork reads. The reasons behind it, and
 what formwork does with it, are in [loop-design.md](loop-design.md). The project side ships as
 the `formwork-report` library ([report/README.md](../report/README.md)). Any other producer

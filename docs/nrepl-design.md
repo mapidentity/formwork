@@ -1,7 +1,7 @@
 # formwork and the project's own nREPL: design
 
 Status: **proposed** (2026-12-13; revised after two reviews the same day). Attaching is not
-implemented, and is not part of Step 0 or 0.4.0. Every default stays as it is: the `clj_eval`
+implemented, and is not part of Step 0 or 0.4.0; it is the next phase. Every default stays as it is: the `clj_eval`
 tool is off, and when it is switched on it evaluates in a process formwork starts.
 
 **Policies adopted in the second review** (these are decided; the rest of the document follows
@@ -879,7 +879,7 @@ advance. They replace the experiment proposed here before the review.
 
 Each step lands with its tests and documentation. Sizes are estimates.
 
-0. **Load reports and pointing (Step 0): done**, on branch `loop-step0`, redesigned
+0. **Load reports and pointing (Step 0): done**, released in 0.4.0, redesigned
    (loop-design.md). It needs nothing below, and nothing below needs it.
 1. **Client** (`formwork.nrepl`, ~300 lines): connect, `describe`, `clone`, `eval` (form by
    form, print options and quota), `interrupt` on the same connection, `close`, `ls-sessions`,

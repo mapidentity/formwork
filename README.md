@@ -6,6 +6,11 @@ agents with automatic Clojure syntax repair, project-aware diagnostics, and boun
 > *Formwork*: the temporary mould that holds concrete in shape while it sets. Here: the tooling
 > that holds forms in shape while a model writes them.
 
+**Where it is going**: formwork brings AI coding agents into Clojure's live development loop,
+connecting developer intent, source code, runtime state and verifiable feedback. 0.4.0 takes
+the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
+in this README works without it.
+
 **Version 0.4.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
@@ -167,7 +172,49 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_eval`, `clj_test`: a persistent project REPL with safe reload; tests in a fresh process | `{:tools #{:eval :test}}` | supported |
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
-| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher ([report/README.md](report/README.md)) | experimental, since 0.4.0; with no reporting process nothing changes; [docs/loop-design.md](docs/loop-design.md) |
+| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher (below) | experimental, since 0.4.0; with no reporting process nothing changes |
+
+### The live loop (experimental)
+
+Your project keeps loading its own code, with its own watcher. A small library in your
+development alias, `formwork-report`, writes down what that watcher and your tools observed, and
+formwork's hooks carry it into the agent's turn. What 0.4.0 does:
+
+- **Load results from your loader**: after the agent's edit, whether your running application
+  loaded exactly that text or failed to (with your compiler's message and position), matched by
+  content hash ("source revision identity"), never by time or file name.
+- **Pointing**: your inspector, editor command or REPL names a place (`file:line:col`, a var, a
+  namespace: shared addresses), and it arrives with your next message to the agent.
+- **Several agents**: formwork keeps a registry of the agent sessions on the project; with more
+  than one, your tool lets you choose, and a pointer without a destination goes to none.
+- **Runtime observations reach the agent without being asked for**: next to the edit, or at the
+  next hook when they come late.
+- **Stop**: a failed load of the agent's own edit keeps the agent working once; nothing that
+  formwork cannot attribute to the agent ever blocks it.
+
+It is in your development alias only; your application and its production classpath never
+see it. It is a git dependency at formwork's release tag, with no package of its own:
+
+```clojure
+;; deps.edn
+{:aliases
+ {:dev {:extra-deps {io.github.mapidentity/formwork-report
+                     {:git/url "https://github.com/mapidentity/formwork.git"
+                      :git/tag "v0.4.0"
+                      :git/sha "SHA"      ; the 7 characters given in the v0.4.0 release notes
+                      :deps/root "report"}}}}}
+```
+
+Then three calls in your watcher, and one in your inspector for pointing:
+[report/README.md](report/README.md). Projects that do not do this see no change, apart from one
+hook per prompt (about 80 ms, measured).
+
+These capabilities are demonstrated (scripted runs in two real projects, and one run with two
+real agents), not shown to make agents more accurate or developers faster: that is not
+measured yet ([docs/loop-research-plan.md](docs/loop-research-plan.md)). A successful load says
+the text loaded, not that the change works or that a fresh process would load it. formwork does
+not connect to your application's nREPL in this release. Design and limits:
+[docs/loop-design.md](docs/loop-design.md).
 
 ## Configuration
 
@@ -245,7 +292,7 @@ bb test                 # unit tests
 bb test:integration     # end to end: real projects, the real launcher, no Java on the PATH,
                         # plus reliability (concurrency, broken state, links, hangs, floods)
 bb test:pi              # the Pi extension through Pi's extension API (needs Node.js and Pi; no model)
-bb test:report          # formwork-report, the project-side library, in Babashka and on the JVM
+bb test:report          # formwork-report in Babashka and on the JVM, then as a git dependency
 bb test/perf/overhead.clj        # formwork's own overhead on small, medium and large projects
 bb test/perf/loop_overhead.clj   # the live loop's overhead in the hooks and in the project's process
 bb --config bb.edn test/quality/runaway_strings.clj [DIR...]   # how well missing quotes are located
@@ -261,7 +308,8 @@ bb --config bb.edn test/quality/repair_replay.clj RESEARCH      # the research's
   - `resources/formwork/`: code that runs inside a project's process;
   - `adapters/`: harness glue;
   - `report/`: `formwork-report`, the library a project's development tools call (live loop);
-  - `examples/loop/`: a local patch that makes conj-2026 report, used to test the loop;
+  - `examples/loop/`: local patches that make conj-2026 and parens-to-production report, with
+    the scripted runs used to test the loop;
   - `commands/`, `hooks/`, `.claude-plugin/`: the Claude Code plugin;
   - `package.json`: the Pi package;
   - `bin/formwork`: the launcher.

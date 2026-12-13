@@ -1,7 +1,7 @@
 # formwork in the development loop: where it can lead
 
 Status: **vision, for discussion** (2026-12-13). Nothing here is designed in detail or planned
-beyond step 0 (load reports and pointing), which is designed and built on its own:
+beyond step 0 (load reports and pointing, released in 0.4.0), which is designed and built on its own:
 [loop-design.md](loop-design.md), with its wire format in [loop-protocol.md](loop-protocol.md).
 Attaching to the developer's REPL is designed in [nrepl-design.md](nrepl-design.md), not built.
 This document says where those steps lead, which scenarios gain, and in what order the pieces
@@ -278,7 +278,7 @@ These cut across the scenarios **[judgment]**.
 
 | step | what | needs | measured by |
 |---|---|---|---|
-| 0 | load reports and pointing | built, the 0.4.0 candidate (loop-design.md) | the conj-2026 runs of loop-design.md §14; the experiments of loop-research-plan.md (arm B, pointing) |
+| 0 | load reports and pointing | released in 0.4.0, experimental (loop-design.md) | the conj-2026 runs of loop-design.md §14; the experiments of loop-research-plan.md (arm B, pointing) |
 | 1 | `report/load!` with warnings; the address vocabulary for pointers | the library | warnings left at finish, with and without |
 | 2 | evaluating in the developer's REPL at the `:none` level | nrepl-design.md §10, steps 1–8 | arms C and D of loop-research-plan.md |
 | 3 | runtime findings from the project's tracer | project code; delivery from step 0 | repeated queries and exceptions left at finish |

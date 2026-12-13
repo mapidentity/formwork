@@ -57,19 +57,30 @@ developer pointed at into `~/.cache/formwork/loop/`. The design is in
 [docs/loop-design.md](docs/loop-design.md) §8; in short:
 - **Who can write reports:** any process of your user, as any of them can write your files. The
   directory is 0700 and the files 0600; formwork ignores files and directories that another user
-  owns, that others may write to, or that are symbolic links.
+  owns, that others may write to, or that are symbolic links. These permissions keep other users
+  out; they say nothing about whether a report is true. formwork treats every report as an
+  untrusted observation, and the mechanism is not a sandbox.
 - **Scope:** a report reaches a session only when the reporting process's directory and the
   session's root are the same or nested; an address outside the session's repository is
   dropped; a pointer goes to one session, once.
 - **Reports authorize nothing.** They never run code, change a setting or extend a permission.
   The one effect on the agent is that a failed load of its own text keeps it working once at
-  Stop.
+  Stop, and only when the failure is attributable: the text the agent's edit tool wrote, a
+  running process known to be the one that reported (process id and start time), and a complete
+  history. Changes found after a shell command, uncertain processes and unknown load statuses
+  never block.
+- **Reliability:** a malformed or oversized report is skipped and never stops formwork's other
+  work; reports of a process that has ended, or of an earlier text, are never taken as evidence
+  about the current one; the files kept are bounded (512 KB per process, deleted seven days
+  after it ended).
 - **Fabricated or hostile content:** text from a report reaches the model quoted, cut to a
   bound and introduced as data, not instructions. A repository's code that you run can write
   misleading reports, as it can do anything else as you; it cannot do so through its files.
 - **Sensitive values:** the library collects nothing on its own: no environment, request data,
-  `ex-data` or arguments; errors carry class, message and position. A value reaches the agent,
-  and the model's provider, only when you share it with `show!`.
+  `ex-data` or arguments; errors carry class, message and position. A value reaches the agent
+  only when you share it with `show!`, and from there whatever model the agent uses: a cloud
+  provider's, unless it runs locally. Share development data only.
+- The review of 2026-12-13 and the release review: [docs/loop-security-review.md](docs/loop-security-review.md).
 
 ## Environment and credentials
 
