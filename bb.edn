@@ -15,7 +15,7 @@
                           (println (name f) "library: ready")
                           (do (println r) (System/exit 1)))))}
   test:report {:doc "Test the project-side reporting library (report/) in Babashka, and on the JVM when the Clojure CLI is on the PATH"
-               :task (let [run "(require 'formwork.report-test) (let [r (clojure.test/run-tests 'formwork.report-test)] (System/exit (if (pos? (+ (:fail r) (:error r))) 1 0)))"]
+               :task (let [run "(require 'formwork.report-test 'formwork.stale-test) (let [r (clojure.test/run-tests 'formwork.report-test 'formwork.stale-test)] (System/exit (if (pos? (+ (:fail r) (:error r))) 1 0)))"]
                        (println "== Babashka")
                        (shell {:dir "report"} "bb" "-cp" "src:test" "-e" run)
                        (if (babashka.fs/which "clojure")

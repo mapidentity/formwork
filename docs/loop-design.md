@@ -125,16 +125,51 @@ For each of the agent's revisions and each live runtime that concerns it **[judg
 A live runtime that neither watches the file nor reported on it, and an ended runtime that never
 reported on the revision, say nothing about it: no claim, no wait.
 
-**What "loaded" does not mean.** It says that the project's loader evaluated this text without
-an exception. It does not say:
+### What a report establishes: five levels
+
+Evidence about a change comes at five levels, and evidence at one is not evidence at another
+**[judgment]**:
+
+| level | question | evidence formwork carries | what it cannot see |
+|---|---|---|---|
+| 1. source validity | is the text well-formed, and free of the problems static analysis finds? | clj-kondo after the edit, formwork's verification | anything at runtime |
+| 2. loading of a revision | did this exact text (content hash) evaluate without an exception in this runtime? | the project's `:load/finished` attributed to the agent's revision: **loaded** / **failed** | what else the process holds; whether the result behaves |
+| 3. observed live behaviour | what does the running process do now? | only what the project sends: values it shares, a page the developer looks at | old definitions, captured functions, `defonce`, started components |
+| 4. fresh-process reproducibility | does a new process, starting from the files on disk, load the project? | a project check run in a fresh process (`formwork test`, the project's test task) | the running application |
+| 5. behavioural verification | does it do what was asked? | a check the project defines, passing after the load: **verified** (§7) | anything the check does not cover |
+
+**loaded** is level 2 and nothing more. It does not say:
 - that the application behaves correctly ("verified" is a separate state, and only as good as
   the project's check);
 - that the running system uses the new code: a function captured in a running server's handler,
   a `defonce`, a component started before the load, a thread already running the old function,
   or a value computed at load time keep the old behaviour until the project's own lifecycle
   restarts them;
+- that definitions removed or renamed in the file are gone from the process (below);
 - that other namespaces that depend on this one were reloaded (that is the project's loader's
-  choice; conj-2026's reloads dependents, parens-to-production's does not **[read]**).
+  choice; conj-2026's reloads dependents, parens-to-production's does not **[read]**);
+- that a fresh process would load the project.
+
+### Stale definitions: the rename case
+
+Run 3 (§14) renamed a function across files **[tested]**: the definition first, then its call.
+Both loads succeeded and were reported loaded, truthfully. `load-file` (and `require :reload`)
+defines what the new text defines and removes nothing, so the running JVM still had the old var:
+between the two edits the file that still called the old name reloaded successfully through it,
+where a fresh process would have failed; after both, the old var stayed in the process, unused.
+Had the agent missed a caller, every report would still have said loaded.
+
+`report/test/formwork/stale_test.clj` is the deterministic version **[tested]**: `a` defines
+`wrap`, `b` and `c` call it; `a` is changed to define `enclose` instead, `b` is updated and `c`
+is not. Every load is reported loaded; `a/wrap` is still in the process; `c` still works there; a
+fresh `bb` cannot load `c` ("wrap"). The test also checks that the library left `a/wrap` alone.
+
+formwork does not reset the developer's runtime, unload namespaces or remove vars, and will not:
+that is application state, owned by the project and the developer, and a tool that silently
+changed it would make every later observation harder to interpret. What formwork can do is
+report evidence and its limits: the agent is told what loaded, and §16 lists what it is not told.
+The remedies are the project's: its own reset (a `reset`/`refresh` it defines), a restart, or a
+check in a fresh process (levels 4 and 5).
 
 formwork says "loaded by the project's running application", never "live" or "working".
 
