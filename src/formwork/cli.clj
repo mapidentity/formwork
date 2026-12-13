@@ -18,7 +18,6 @@
             [formwork.forms :as forms]
             [formwork.guard :as guard]
             [formwork.kondo :as kondo]
-            [formwork.loop :as loop]
             [formwork.proc :as proc]
             [formwork.project :as project]
             [formwork.repair :as repair]
@@ -143,6 +142,17 @@ Common options: --project DIR (default: nearest project root above the current d
 
 ;; ------------------------------------------------------------------ live loop (formwork.loop)
 
+(defn- loop-fn
+  "A function of formwork.loop, loaded on first use: a hook where no process of any project
+   reports to formwork never loads it (about 25 ms in Babashka)."
+  [sym]
+  (requiring-resolve (symbol "formwork.loop" (name sym))))
+
+(defn- loop-present?
+  "Has any process ever reported here? One file-system check, without loading formwork.loop."
+  []
+  (fs/directory? (fs/path (state/base-dir) "loop")))
+
 (defn- loop-settings [root opts]
   (let [cfg (:config (project/context root opts))]
     {:enabled (config/value cfg :loop/enabled)
@@ -161,7 +171,8 @@ Common options: --project DIR (default: nearest project root above the current d
    :loop/enabled."
   [opts]
   (and (:session opts)
-       (loop/active? (loop-root opts))
+       (loop-present?)
+       ((loop-fn 'active?) (loop-root opts))
        (:enabled (loop-settings (loop-root opts) opts))))
 
 (defn- loop-after!
@@ -170,8 +181,8 @@ Common options: --project DIR (default: nearest project root above the current d
   [opts changes]
   (let [root (loop-root opts)]
     (if (seq changes)
-      (loop/after-change! root (:session opts) changes (loop-settings root opts))
-      (loop/later! root (:session opts)))))
+      ((loop-fn 'after-change!) root (:session opts) changes (loop-settings root opts))
+      ((loop-fn 'later!) root (:session opts)))))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -195,12 +206,12 @@ Common options: --project DIR (default: nearest project root above the current d
     :else
     (let [root (state-root opts file)
           loop? (loop-on? opts)
-          abs (loop/canonical file)
-          agent-hash (when loop? (loop/content-hash abs))
+          abs (when loop? ((loop-fn 'canonical) file))
+          agent-hash (when loop? ((loop-fn 'content-hash) abs))
           before (when-let [b (:before opts)] (if (= "-" b) (slurp *in*) (slurp b)))
           r (project/check-file! root (rel root file) {:before before})
           ;; the agent's text, then what formwork's repair made of it (the same when nothing)
-          change (when loop? {:path abs :revs [{:hash agent-hash :by :agent} {:hash (loop/content-hash abs) :by :formwork}]})]
+          change (when loop? {:path abs :revs [{:hash agent-hash :by :agent} {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})]
       {:status (:status r)
        :text (join-notes (:note r) (when (and change (not (:loop-defer opts))) (loop-after! opts [change])))
        :findings (:findings r)
@@ -225,9 +236,9 @@ Common options: --project DIR (default: nearest project root above the current d
         ;; what the command wrote, then what formwork's repair made of it
         changes (when loop?
                   (vec (for [{:keys [path new]} (take 50 changed)
-                             :let [abs (loop/canonical (fs/path root path))]]
-                         {:path abs :revs [{:hash (loop/text-hash new) :by :agent}
-                                           {:hash (loop/content-hash abs) :by :formwork}]})))]
+                             :let [abs ((loop-fn 'canonical) (fs/path root path))]]
+                         {:path abs :revs [{:hash ((loop-fn 'text-hash) new) :by :agent}
+                                           {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})))]
     {:status (cond (some #(= :unreadable (:status %)) results) :unreadable
                    (some #(= :repaired (:status %)) results) :repaired
                    :else :ok)
@@ -324,9 +335,9 @@ Common options: --project DIR (default: nearest project root above the current d
             {:status :failed :text (str "Nothing was changed: " (if (= :changed w) "the file changed while formwork was editing it." (:error w)))}
             (let [c (project/check-file! root path {:before before})
                   loop-note (when (loop-on? opts)
-                              (let [abs (loop/canonical file)]
-                                (loop-after! opts [{:path abs :revs [{:hash (loop/text-hash (:text r)) :by :agent}
-                                                                     {:hash (loop/content-hash abs) :by :formwork}]}])))]
+                              (let [abs ((loop-fn 'canonical) file)]
+                                (loop-after! opts [{:path abs :revs [{:hash ((loop-fn 'text-hash) (:text r)) :by :agent}
+                                                                     {:hash ((loop-fn 'content-hash) abs) :by :formwork}]}])))]
               {:status (if (= :unreadable (:status c)) :unreadable :ok)
                :text (str/join "\n" (remove nil? [(describe r)
                                                   (when (:repaired? r)
@@ -666,7 +677,7 @@ Common options: --project DIR (default: nearest project root above the current d
                                       (name (config/value config :loop/stop)) ")")
                                  "disabled")
                " (" (src :loop/enabled) ")")]
-         (loop/doctor-lines root)
+         ((loop-fn 'doctor-lines) root)
          (when (seq (config/ambiguities inventory))
            (concat ["" "Decided by rule:"] (map #(str "  " %) (config/ambiguities inventory))))
          (when (seq (:docs inventory))
@@ -754,8 +765,8 @@ Common options: --project DIR (default: nearest project root above the current d
                 _ (when (loop-on? opts)
                     (doseq [{:keys [path formatted not-written]} results
                             :when (and (seq formatted) (not not-written))
-                            :let [abs (loop/canonical (fs/path root path))]]
-                      (loop/record! (loop-root opts) (:session opts) abs [{:hash (loop/content-hash abs) :by :formwork}])))
+                            :let [abs ((loop-fn 'canonical) (fs/path root path))]]
+                      ((loop-fn 'record!) (loop-root opts) (:session opts) abs [{:hash ((loop-fn 'content-hash) abs) :by :formwork}])))
                 lines (for [{:keys [path formatted skipped unreadable not-written]} results
                             :when (or unreadable not-written (seq formatted) (seq skipped))]
                         (str path ": "
@@ -972,7 +983,7 @@ Common options: --project DIR (default: nearest project root above the current d
       :else
       (case event-name
         "SessionStart" (do (project/snapshot! root)
-                           (loop/cleanup!)
+                           (when (loop-present?) ((loop-fn 'cleanup!)))
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
@@ -985,7 +996,7 @@ Common options: --project DIR (default: nearest project root above the current d
               formatted (when file (auto-format! root opts :edit [(str (fs/path cwd file))]))
               loop-note (when @loop?
                           (loop-after! opts (for [{:keys [path revs]} (:loop-changes r)]
-                                              {:path path :revs (conj revs {:hash (loop/content-hash path) :by :formwork})})))]
+                                              {:path path :revs (conj revs {:hash ((loop-fn 'content-hash) path) :by :formwork})})))]
           (when command
             (remember-seen-run! root (str/join "\n" (concat (strings (:tool_response event)) (strings (:error event)))) command))
           (context note
@@ -993,7 +1004,7 @@ Common options: --project DIR (default: nearest project root above the current d
             loop-note
             (when (= "each" @mode) (:text (verify! true)))))
         "UserPromptSubmit" (when @loop?
-                             (context (loop/prompt! (loop-root opts) sid (project/boundary root))))
+                             (context ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))))
         "PostToolBatch" (context (auto-format! root opts :batch nil)
                           (:text (verify! true)))
         ;; formatting belongs to every finish; keeping the agent working, only to the first
@@ -1005,7 +1016,7 @@ Common options: --project DIR (default: nearest project root above the current d
                                ;; without automatic verification, still: does every changed file read?
                                (when-let [u (seq (unreadable-changes root))] {:status :skipped :unreadable u}))
                          ;; the project's loader failed on the agent's own text (formwork.loop)
-                         l (when @loop? (loop/stop! (loop-root opts) sid (loop-settings (loop-root opts) opts)))
+                         l (when @loop? ((loop-fn 'stop!) (loop-root opts) sid (loop-settings (loop-root opts) opts)))
                          reasons (remove nil?
                                          [(when (= :failed (:status r)) (:text r))
                                           (when (seq (:unreadable r))
