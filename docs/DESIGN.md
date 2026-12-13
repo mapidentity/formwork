@@ -423,5 +423,7 @@ model.
 
 ### Open from the same report
 
-- A REPL that is the project's running process (nREPL), not a second one formwork starts: opt-in
-  per project, reloading the project's way, and first only to say "your change did not load".
+- A REPL that is the project's running process (nREPL), not a second one formwork starts. A design
+  is proposed for review in [nrepl-design.md](nrepl-design.md) (2026-12-13; not implemented). It
+  departs from the first idea noted here: formwork does not reload anything in the developer's
+  process. A note says which changed files were not reloaded, and the agent reloads them itself.
