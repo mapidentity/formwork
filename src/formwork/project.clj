@@ -356,7 +356,8 @@
     (when (and (not= :unreadable (:status r)) (lintable? rel))
       (try (lint/lint-paths [f] project) (catch Exception _ nil)))
     (remember! project-root rel)
-    r))
+    ;; the same text as formwork last saw: the tool did not change this file
+    (cond-> r (and old-text (= old-text new-text)) (assoc :unchanged? true))))
 
 ;; ------------------------------------------------------------------ verification state
 

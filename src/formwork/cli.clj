@@ -210,8 +210,11 @@ Common options: --project DIR (default: nearest project root above the current d
           agent-hash (when loop? ((loop-fn 'content-hash) abs))
           before (when-let [b (:before opts)] (if (= "-" b) (slurp *in*) (slurp b)))
           r (project/check-file! root (rel root file) {:before before})
-          ;; the agent's text, then what formwork's repair made of it (the same when nothing)
-          change (when loop? {:path abs :revs [{:hash agent-hash :by :agent} {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})]
+          ;; the agent's text, then what formwork's repair made of it (the same when nothing);
+          ;; nothing when the tool failed or left the file as it was: then the text on disk is
+          ;; not the agent's, and a load of it is not the agent's to hear about
+          change (when (and loop? (not (:unchanged? r)) (not (:tool-failed? opts)))
+                   {:path abs :revs [{:hash agent-hash :by :agent} {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})]
       {:status (:status r)
        :text (join-notes (:note r) (when (and change (not (:loop-defer opts))) (loop-after! opts [change])))
        :findings (:findings r)
@@ -990,7 +993,8 @@ Common options: --project DIR (default: nearest project root above the current d
         (let [edited? (and file (check/clojure-file? file) (fs/exists? (fs/path cwd file)))
               ;; the loop waits after formatting, for the text as formwork leaves it
               r (if edited?
-                  (after-edit [(str (fs/path cwd file))] (assoc opts :loop-defer true))
+                  (after-edit [(str (fs/path cwd file))]
+                              (assoc opts :loop-defer true :tool-failed? (= "PostToolUseFailure" event-name)))
                   (after-command nil (assoc opts :loop-defer true)))
               note (if edited? (:text r) (cond-> (str (:text r)) (not command) (str/replace ran-before-fix "")))
               formatted (when file (auto-format! root opts :edit [(str (fs/path cwd file))]))

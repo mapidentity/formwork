@@ -70,6 +70,12 @@
           (is (str/includes? (str context) "line 4: added `)`"))
           (is (str/includes? (str context) "loaded src/demo/core.clj as you left it") context)
           (is (not (str/includes? (str context) "failed")) context)))
+      (testing "a tool call that changed nothing (a refused edit) is not the agent's text"
+        (let [ev {:session_id "s3" :tool_name "Edit" :tool_input {:file_path (str (fs/path dir core))}}
+              ok (hook dir (assoc ev :hook_event_name "PostToolUse"))
+              failed (hook dir (assoc ev :hook_event_name "PostToolUseFailure"))]
+          (is (not (str/includes? (:out ok) "as you left it")) (:out ok))
+          (is (not (str/includes? (:out failed) "as you left it")) (:out failed))))
       (testing "fixed: nothing at Stop"
         (is (= "" (:out (hook dir {:hook_event_name "Stop" :session_id "s1"})))))
       (testing "the developer's own save is not the agent's"
