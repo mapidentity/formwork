@@ -134,3 +134,38 @@
   (let [segs (filter #(str/ends-with? (.getName ^java.io.File %) ".events") (.listFiles (loop-dir)))]
     (is (= 2 (count segs)))
     (is (every? #(<= (.length ^java.io.File %) 262144) segs))))
+
+(defn- private! [^java.io.File f dir?]
+  (when (contains? (.supportedFileAttributeViews (java.nio.file.FileSystems/getDefault)) "posix")
+    (java.nio.file.Files/setPosixFilePermissions
+     (.toPath f) (java.nio.file.attribute.PosixFilePermissions/fromString (if dir? "rwx------" "rw-------")))))
+
+(deftest sessions-are-read-not-written
+  (testing "nothing known: an empty list, and no directory made"
+    (is (= [] (report/sessions)))
+    (is (not (.exists (io/file (loop-dir) "sessions")))))
+  (let [d (io/file (loop-dir) "sessions")
+        here (.getCanonicalPath (io/file (System/getProperty "user.dir")))
+        now (System/currentTimeMillis)
+        entry (fn [sid m] (let [f (io/file d (str sid ".edn"))]
+                            (spit f (pr-str (merge {:v 1 :session sid :root here :started-at now :active-at now} m)))
+                            (private! f false)))]
+    (.mkdirs d)
+    (private! (loop-dir) true)
+    (private! d true)
+    (entry "a" {:harness "claude-code" :active-at (- now 1000)})
+    (entry "b" {:harness "pi" :label "tests"})
+    (entry "c" {:root (.getCanonicalPath (io/file here "sub")) :active-at (- now 500)})
+    (entry "ended" {:ended-at now})
+    (entry "idle" {:active-at (- now (* 3 60 60 1000))})
+    (entry "elsewhere" {:root "/nowhere/near"})
+    (spit (io/file d "broken.edn") "{:v 1 :session")
+    (testing "this project's sessions, the most recently active first"
+      (is (= ["b" "c" "a"] (mapv :session (report/sessions))))
+      (is (= {:session "b" :harness "pi" :label "tests"} (select-keys (first (report/sessions)) [:session :harness :label]))))
+    (testing "{:all? true} adds the ended and the idle"
+      (is (= #{"a" "b" "c" "ended" "idle"} (set (map :session (report/sessions {:all? true}))))))
+    (testing "a directory others may write to is not read"
+      (when (contains? (.supportedFileAttributeViews (java.nio.file.FileSystems/getDefault)) "posix")
+        (java.nio.file.Files/setPosixFilePermissions (.toPath d) (java.nio.file.attribute.PosixFilePermissions/fromString "rwxrwxrwx"))
+        (is (= [] (report/sessions)))))))

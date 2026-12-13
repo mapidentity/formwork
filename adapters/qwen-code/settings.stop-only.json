@@ -7,7 +7,7 @@
           {
             "type": "command",
             "name": "formwork-session-start",
-            "command": "formwork hook",
+            "command": "formwork hook --harness qwen-code",
             "timeout": 60
           }
         ]
@@ -19,7 +19,7 @@
           {
             "type": "command",
             "name": "formwork-prompt",
-            "command": "formwork hook",
+            "command": "formwork hook --harness qwen-code",
             "timeout": 30
           }
         ]
@@ -44,7 +44,7 @@
           {
             "type": "command",
             "name": "formwork-stop",
-            "command": "formwork hook",
+            "command": "formwork hook --harness qwen-code",
             "timeout": 120
           }
         ]
@@ -59,6 +59,18 @@
             "name": "formwork-post-tool-failure",
             "command": "formwork hook",
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "name": "formwork-session-end",
+            "command": "formwork hook",
+            "timeout": 30
           }
         ]
       }

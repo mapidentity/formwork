@@ -184,6 +184,13 @@ Common options: --project DIR (default: nearest project root above the current d
       ((loop-fn 'after-change!) root (:session opts) changes (loop-settings root opts))
       ((loop-fn 'later!) root (:session opts)))))
 
+(defn- register-session!
+  "Notes in the session registry that the session is active (formwork.loop/register!)."
+  [opts]
+  ((loop-fn 'register!) (:session opts) (loop-root opts)
+                        {:harness (:harness opts)
+                         :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))}))
+
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
 ;; ------------------------------------------------------------------ checks
@@ -943,6 +950,10 @@ Common options: --project DIR (default: nearest project root above the current d
                          loader reported since the agent's last hook
      Stop                the same, and keep the agent working when they fail, when a file it
                          changed does not read, or when the project's loader failed on its text
+     SessionEnd          note in the live loop's session registry that the session ended
+
+   `--harness NAME` (and FORMWORK_SESSION_LABEL, or `--label`) say how the session registry names
+   the session to the project's tools.
 
    With a process of the project reporting (formwork-report), the edit hooks also wait briefly
    for the project's own load of what the agent changed, and say how it went (formwork.loop).
@@ -989,6 +1000,7 @@ Common options: --project DIR (default: nearest project root above the current d
       (case event-name
         "SessionStart" (do (project/snapshot! root)
                            (when (loop-present?) ((loop-fn 'cleanup!)))
+                           (when @loop? (register-session! opts))
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
@@ -1010,13 +1022,19 @@ Common options: --project DIR (default: nearest project root above the current d
             loop-note
             (when (= "each" @mode) (:text (verify! true)))))
         "UserPromptSubmit" (when @loop?
-                             (context ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))))
+                             (register-session! opts)
+                             (let [{c :context notice :notice} ((loop-fn 'prompt!) (loop-root opts) sid (project/boundary root))]
+                               (not-empty (cond-> (or (context c) {})
+                                            notice (assoc :systemMessage notice)))))
+        "SessionEnd" (when (and sid (loop-present?))
+                       ((loop-fn 'register!) sid (loop-root opts) {:ended? true}))
         "PostToolBatch" (context (auto-format! root opts :batch nil)
                           (:text (verify! true)))
         ;; formatting belongs to every finish; keeping the agent working, only to the first
         ;; stop in a row (the harness says when it is already continuing because of a stop hook)
         "Stop" (do
                  (auto-format! root opts :finish nil)
+                 (when @loop? (register-session! opts))
                  (when-not (:stop_hook_active event)
                    (let [r (or (verify! false)
                                ;; without automatic verification, still: does every changed file read?

@@ -263,6 +263,13 @@ switch (scenario) {
 			await fire("agent_settled", { aborted: false });
 			assert.match(await editTurn(core, "2", () => write("(+ a b))")), /loaded src\/demo\/core\.clj as you left it/);
 			assert.equal(await fire("agent_before_settle", { entries: [] }), undefined, "fixed: the agent stops");
+			// the session registry: noted at the start as a Pi session; a reload does not end it, quitting does
+			const entry = join(loopDir, "sessions", "pi-session-1.edn");
+			assert.match(readFileSync(entry, "utf8"), /:harness "pi"/, "the project's tools can see this session");
+			await fire("session_shutdown", { reason: "reload" });
+			assert.doesNotMatch(readFileSync(entry, "utf8"), /:ended-at/, "a reload is not the end");
+			await fire("session_shutdown", { reason: "quit" });
+			assert.match(readFileSync(entry, "utf8"), /:ended-at/, "quitting ends it");
 		} finally {
 			watcher.kill();
 		}

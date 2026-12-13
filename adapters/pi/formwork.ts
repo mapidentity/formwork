@@ -131,7 +131,7 @@ const text = (s: string) => [{ type: "text" as const, text: s }];
 
 // The session's id, which formwork uses to tell this agent's edits from other sessions' (and to
 // deliver a pointer to one session only).
-type SessionCtx = { sessionManager?: { getSessionId?: () => string | undefined } };
+type SessionCtx = { sessionManager?: { getSessionId?: () => string | undefined; getSessionName?: () => string | undefined } };
 const sessionOf = (ctx: SessionCtx): string[] => {
 	try {
 		const id = ctx.sessionManager?.getSessionId?.();
@@ -139,6 +139,22 @@ const sessionOf = (ctx: SessionCtx): string[] => {
 	} catch {
 		return [];
 	}
+};
+// How the live loop's session registry names this session to the project's tools: the harness,
+// and the session's name when it has one (`pi --name`).
+const registryArgs = (ctx: SessionCtx): string[] => {
+	let name: string | undefined;
+	try {
+		name = ctx.sessionManager?.getSessionName?.();
+	} catch {
+		name = undefined;
+	}
+	return ["--harness", "pi", ...(name ? ["--label", name] : [])];
+};
+// The hook event's session_id field, when Pi gives the session an id.
+const sessionField = (ctx: SessionCtx): { session_id?: string } => {
+	const id = sessionOf(ctx)[1];
+	return id ? { session_id: id } : {};
 };
 
 export default function (pi: ExtensionAPI) {
@@ -209,7 +225,10 @@ export default function (pi: ExtensionAPI) {
 		if (!PROJECT) return;
 		// the same as Claude Code's SessionStart hook: remember the files; and what the user
 		// should know (once): a missing clj-kondo, a .formwork.edn waiting for `formwork trust`
-		const r = await formwork(["hook"], ctx.cwd, { input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd }), timeoutMs: 180_000 });
+		const r = await formwork(["hook", ...registryArgs(ctx as SessionCtx)], ctx.cwd, {
+			input: JSON.stringify({ hook_event_name: "SessionStart", cwd: ctx.cwd, ...sessionField(ctx as SessionCtx) }),
+			timeoutMs: 180_000,
+		});
 		let message: string | undefined;
 		try {
 			message = r.out ? JSON.parse(r.out).systemMessage : undefined;
@@ -313,19 +332,40 @@ export default function (pi: ExtensionAPI) {
 	// With the user's prompt (never one an extension or the harness sends): what the developer
 	// pointed at or shared through the project's own tools since, and what the project's loader
 	// reported about the agent's edits — Claude Code's UserPromptSubmit hook. One message.
+	// The session ends (not when Pi only reloads its extensions): the session registry stops
+	// counting it as a destination for the developer's pointers.
+	pi.on("session_shutdown", async (event, ctx) => {
+		if ((event as { reason?: string }).reason === "reload") return;
+		const field = sessionField(ctx as SessionCtx);
+		if (!field.session_id) return;
+		await formwork(["hook"], ctx.cwd, {
+			input: JSON.stringify({ hook_event_name: "SessionEnd", cwd: ctx.cwd, ...field }),
+			timeoutMs: 10_000,
+		});
+	});
+
 	pi.on("before_agent_start", async (event, ctx) => {
 		if ((event as { messageType?: string }).messageType !== "user") return;
 		const id = sessionOf(ctx as SessionCtx)[1];
 		if (!id) return;
-		const r = await formwork(["hook"], ctx.cwd, {
+		const r = await formwork(["hook", ...registryArgs(ctx as SessionCtx)], ctx.cwd, {
 			input: JSON.stringify({ hook_event_name: "UserPromptSubmit", cwd: ctx.cwd, session_id: id }),
 			timeoutMs: 30_000,
 		});
 		let context: string | undefined;
+		let notice: string | undefined;
 		try {
-			context = r.out ? JSON.parse(r.out)?.hookSpecificOutput?.additionalContext : undefined;
+			const out = r.out ? JSON.parse(r.out) : undefined;
+			context = out?.hookSpecificOutput?.additionalContext;
+			notice = typeof out?.systemMessage === "string" ? out.systemMessage : undefined;
 		} catch {
 			context = undefined;
+		}
+		// for the developer, not the model: a pointer held back because another session may
+		// have been meant
+		if (notice) {
+			if (ctx.hasUI) ctx.ui.notify(notice, "warning");
+			else console.error(notice);
 		}
 		if (typeof context !== "string" || !context) return;
 		return { message: { customType: "formwork", content: context, display: true } };
@@ -333,9 +373,8 @@ export default function (pi: ExtensionAPI) {
 
 	let continued = false;
 	pi.on("agent_before_settle", async (event, ctx) => {
-		const id = sessionOf(ctx as SessionCtx)[1];
-		const r = await formwork(["hook"], ctx.cwd, {
-			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued, ...(id ? { session_id: id } : {}) }),
+		const r = await formwork(["hook", ...registryArgs(ctx as SessionCtx)], ctx.cwd, {
+			input: JSON.stringify({ hook_event_name: "Stop", cwd: ctx.cwd, stop_hook_active: continued, ...sessionField(ctx as SessionCtx) }),
 			timeoutMs: 180_000,
 			signal: ctx.signal,
 		});

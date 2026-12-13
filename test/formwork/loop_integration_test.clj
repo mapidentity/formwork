@@ -6,6 +6,7 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [cheshire.core :as json]
             [formwork.support :refer [*dirs* env fw hook project! with-temp-root]]))
 
 (use-fixtures :each with-temp-root)
@@ -102,7 +103,9 @@
           (is (str/includes? (str t) "5 |    [:h3 (:title r)]"))))
       (testing "once, and to one session"
         (is (nil? (prompt "s1")))
-        (is (nil? (prompt "s2"))))
+        (is (nil? (prompt "s2")))
+        ;; s2 ends: from here on s1 is the only session, and untargeted pointers are for it
+        (hook dir {:hook_event_name "SessionEnd" :session_id "s2"}))
       (testing "not on a tool hook"
         (point! "(r/pointed! {:var \"demo.views/card\"})")
         (is (not (str/includes? (str (:context (edit! dir "s1" "(ns demo.core)\n\n(defn add [a b]\n  (+ b a))\n")))
@@ -113,6 +116,50 @@
         (let [t (prompt "s1")]
           (is (str/includes? (str t) "labelled \"cart\""))
           (is (str/includes? (str t) "47 48 49 ...)"))))
+      (finally (stop! watcher)))))
+
+(deftest choosing-the-session
+  (let [dir (project! "app" bb-project)
+        watcher (start-watcher! dir)
+        hook-as (fn [harness label event]
+                  (let [r (fw dir ["hook" "--harness" harness]
+                              {:in (json/generate-string (merge {:cwd (str dir)} event))
+                               :extra (when label {"FORMWORK_SESSION_LABEL" label})})]
+                    (when (str/starts-with? (:out r) "{") (json/parse-string (:out r) true))))
+        run-bb (fn [form]
+                 (str/trim (:out @(p/process {:dir dir :env (env) :out :string :err :out}
+                                             "bb" "-cp" report-src "-e"
+                                             (str "(require '[formwork.report :as r]) " form)))))]
+    (try
+      (hook-as "claude-code" "the refactoring" {:hook_event_name "SessionStart" :session_id "cc-1"})
+      (testing "one session: the project's tool sees it, and an untargeted pointer reaches it"
+        (is (= "[[\"cc-1\" \"claude-code\" \"the refactoring\"]]"
+               (run-bb "(prn (mapv (juxt :session :harness :label) (r/sessions)))")))
+        (run-bb "(r/pointed! {:var \"demo.core/add\"})")
+        (is (str/includes? (str (get-in (hook-as "claude-code" nil {:hook_event_name "UserPromptSubmit" :session_id "cc-1" :prompt "x"})
+                                        [:hookSpecificOutput :additionalContext]))
+                           "var demo.core/add")))
+      (hook-as "qwen-code" nil {:hook_event_name "SessionStart" :session_id "qw-1"})
+      (testing "two sessions: an untargeted pointer reaches no agent; the developer is told"
+        (run-bb "(r/pointed! {:var \"demo.core/add\"} {:via \"inspector\"})")
+        (let [out (hook-as "claude-code" nil {:hook_event_name "UserPromptSubmit" :session_id "cc-1" :prompt "x"})]
+          (is (nil? (get-in out [:hookSpecificOutput :additionalContext])))
+          (is (str/includes? (str (:systemMessage out)) "went to no agent"))
+          (is (str/includes? (str (:systemMessage out)) "qwen-code"))))
+      (testing "the project's tool names the session"
+        (run-bb "(r/pointed! {:var \"demo.core/add\"} {:to {:session (:session (first (filter #(= \"qwen-code\" (:harness %)) (r/sessions))))}})")
+        (is (nil? (get-in (hook-as "claude-code" nil {:hook_event_name "UserPromptSubmit" :session_id "cc-1" :prompt "x"})
+                          [:hookSpecificOutput :additionalContext])))
+        (is (str/includes? (str (get-in (hook-as "qwen-code" nil {:hook_event_name "UserPromptSubmit" :session_id "qw-1" :prompt "x"})
+                                        [:hookSpecificOutput :additionalContext]))
+                           "var demo.core/add")))
+      (testing "a session that ends is no longer listed"
+        (hook-as "qwen-code" nil {:hook_event_name "SessionEnd" :session_id "qw-1"})
+        (is (= "[\"cc-1\"]" (run-bb "(prn (mapv :session (r/sessions)))")))
+        (run-bb "(r/pointed! {:var \"demo.core/add\"} {:via \"again\"})")
+        (is (str/includes? (str (get-in (hook-as "claude-code" nil {:hook_event_name "UserPromptSubmit" :session_id "cc-1" :prompt "x"})
+                                        [:hookSpecificOutput :additionalContext]))
+                           "via \"again\"")))
       (finally (stop! watcher)))))
 
 (deftest nothing-changes-without-a-reporting-process

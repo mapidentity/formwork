@@ -11,7 +11,8 @@
 
    `FORMWORK_REPORT=off` (or the system property formwork.report=off) turns every call into a
    no-op. Runs on the JVM (Clojure 1.10 or later) and in Babashka. No dependencies."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str])
   (:import [java.nio.charset StandardCharsets]
            [java.nio.file Files LinkOption OpenOption StandardCopyOption StandardOpenOption]
@@ -441,6 +442,69 @@
               (dissoc a :file))]
       (when (some known-facets (keys a)) a))))
 
+;; ------------------------------------------------------------------ agent sessions
+
+(def ^:private abandoned-ms (* 2 60 60 1000))
+(def ^:private session-keys [:session :harness :label :root :started-at :active-at :ended-at])
+
+(defn- private-path?
+  "Is `f` a regular file (or with `dir?` a directory), not a link, of this user, that nobody
+   else may write to?"
+  [^java.io.File f dir?]
+  (try
+    (let [p (.toPath f)
+          nofollow (into-array LinkOption [LinkOption/NOFOLLOW_LINKS])]
+      (and (not (Files/isSymbolicLink p))
+           (if dir? (Files/isDirectory p nofollow) (Files/isRegularFile p nofollow))
+           (or (not (posix?))
+               (and (= (str (Files/getOwner p nofollow)) (System/getProperty "user.name"))
+                    (let [perms (PosixFilePermissions/toString (Files/getPosixFilePermissions p nofollow))]
+                      (not (or (= \w (nth perms 4)) (= \w (nth perms 7)))))))))
+    (catch Throwable _ false)))
+
+(defn- read-session-file [^java.io.File f]
+  (try
+    (when (and (private-path? f false) (<= (.length f) 16384))
+      (let [e (edn/read-string {:eof nil :default (fn [_ _] nil)} (slurp f))]
+        (when (and (map? e) (= 1 (:v e)) (string? (:session e)) (string? (:root e)) (integer? (:active-at e)))
+          (select-keys e session-keys))))
+    (catch Throwable _ nil)))
+
+(defn- related?
+  "The same directory, or one inside the other (a monorepo root and its module)."
+  [a b]
+  (let [pa (.toPath (io/file (canonical a))) pb (.toPath (io/file (canonical b)))]
+    (or (.startsWith pa pb) (.startsWith pb pa))))
+
+(defn sessions
+  "The agent sessions working on this process's project (its directory, or one inside or around
+   it), as formwork's hooks note them (loop protocol §8), the most recently active first:
+
+     [{:session \"…\" :harness \"claude-code\" :label \"…\" :root \"/…\" :started-at ms :active-at ms}]
+
+   A session is noted at its start and at each message and stop of its agent; :label comes from
+   FORMWORK_SESSION_LABEL where the agent runs, or Pi's session name. Ended sessions and those
+   without a message or stop for two hours are left out, as formwork no longer counts them
+   (`{:all? true}` lists them too, with :ended-at when ended). Never throws: [] when nothing is
+   known."
+  ([] (sessions nil))
+  ([{:keys [all?]}]
+   (try
+     (let [d (io/file (loop-dir) "sessions")
+           root (get-in (rt) [:header :root])
+           now (System/currentTimeMillis)]
+       (if-not (private-path? d true)
+         []
+         (->> (.listFiles d)
+              (filter #(str/ends-with? (.getName ^java.io.File %) ".edn"))
+              (take 500)
+              (keep read-session-file)
+              (filter #(related? root (:root %)))
+              (filter #(or all? (and (nil? (:ended-at %)) (>= (:active-at %) (- now abandoned-ms)))))
+              (sort-by :active-at >)
+              vec)))
+     (catch Throwable _ []))))
+
 (defn- target [to]
   (when (and (map? to) (string? (:session to))) {:session (cut (:session to) 200)}))
 
@@ -450,8 +514,11 @@
 (defn pointed!
   "The developer points at something: `address` is a map of facets (loop protocol §4), e.g.
    {:file {:path \"src/demo/views.clj\" :line 12 :col 5} :var \"demo.views/recipe-card\"}.
-   It is attached to the developer's next message to the agent. Returns the event id, or nil
-   when nothing was reported (no known facet, or reporting is off or failed).
+   It is attached to the developer's next message to one agent session. Without :to, that is
+   the only session working on this project (`sessions`); when more than one may have been
+   meant, formwork delivers it to none and tells the developer, so a tool that can should let
+   the developer choose and pass :to. Returns the event id, or nil when nothing was reported
+   (no known facet, or reporting is off or failed).
 
      opts  {:via \"inspector\"           which tool made it
             :to {:session \"…\"}          only this agent session may receive it
