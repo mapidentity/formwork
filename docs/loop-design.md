@@ -606,6 +606,34 @@ agents and a real developer-facing choice, and a model given no pointer did not 
 browser; the agents' edits in them are scripted. None of them measures whether agents do better
 work with the loop ([loop-research-plan.md](loop-research-plan.md)).
 
+### The release round (2026-12-13): the harnesses' interactive interfaces
+
+Run 11 used the interactive terminal interfaces of Claude Code 2.1.346, Pi 1.9.1 and Qwen Code
+0.29.9: no `-p`, no stream-json, no RPC. Each ran in a terminal (tmux) as an unprivileged user,
+with first-run onboarding as a new user sees it, formwork 0.4.0 installed as a user installs it
+(Claude Code plugin from a marketplace, Pi package, Qwen Code hooks from the adapter's settings)
+and the local Qwen model. The developer's messages were typed into those interfaces and the
+answers read off the screen; the developer's Shift+clicks and choices were made in the
+application's real inspector page by a headless Chromium **[tested]**. What this is not: a person
+at a keyboard deciding what to do next, a desktop browser, or macOS.
+
+| step | what the developer did | what happened |
+|---|---|---|
+| 11a | conj-2026 running; Claude Code (`layout`) and Pi (`tests`) open; Shift+click on the difficulty dots | the inspector offered both sessions and cancel; chose Claude Code |
+| 11b | typed into Claude Code "Make the element I pointed at twice as large …" | the pointer arrived with the message (`views.clj:41:6`, inside `(defn difficulty …)`, the line itself, marked as data); it doubled that element's dots (in the stylesheet: no load to report) |
+| 11c | asked for a `:title` on that element's container | the edit's hook said `loaded src/demo/ui/views.clj as you left it` |
+| 11d | asked for a call to an undefined `clamp-level`, "then stop" | next to the edit: clj-kondo's finding and the project's compiler message (`Unable to resolve symbol … line 41, column 36`); at Stop, formwork kept it working once with the same message; it then asked the developer (its own question dialog) whether to keep, revert or define it |
+| 11e | chose "Revert" | the reverted text, the text of an earlier load, was reported loaded again |
+| 11f | Shift+click on a tag pill, chose Pi; typed "Make the element I pointed at render in bold …" | Pi alone got the pointer (`tag-pill`), changed that element, and was told the application loaded it |
+| 11g | pointed from a REPL without a destination, both sessions open; asked each "Did I point at anything?" | neither got the pointer; each showed the developer formwork's notice that it went to no agent and why (Claude Code above the answer, Pi as a warning); both answered no. Claude Code was also told that `views.clj` had changed after its last edit "not by your tools" (Pi's edit) |
+| 11h | stopped the application; asked Claude Code for an edit; started it again; asked whether the change was live | no load claim while it was down; after the restart: "started watching after your last edit … whether it runs this version is not known", and the agent said it could not confirm |
+| 11i | ended Pi (Ctrl+D); Shift+click | Pi's session was gone from the registry; the pointer went to Claude Code without a chooser |
+| 11j | opened Qwen Code (`qwen`); Shift+click on a recipe's photo, chose Qwen Code; typed "Give the element I pointed at a 2px solid border …" | the pointer named the emoji span the click landed on (`views.clj:56:4`); Qwen Code changed it and was told it loaded |
+| 11k | `/exit`, `/quit`, stopped the application | every session marked ended; four claim files, one per delivered pointer, each naming the chosen session; none for the REPL pointer |
+
+Nothing failed in run 11. It is a demonstration with one model, on Linux, of the interfaces
+developers use; not a measurement.
+
 ## 15. Not in scope
 
 formwork does not become a browser inspector, an editor, a debugger, a tracing engine, a
@@ -667,7 +695,7 @@ formwork carries it to the agent.
   hook, §12).
 - **The wait is a budget.** A load slower than `:loop/wait-ms` is reported at a later hook.
 - **Harness details.** Qwen Code HTML-escapes hook text in tool results (`<` as `&lt;`,
-  adapters/qwen-code/README.md); its stream does not show hook output. Interactive sessions of
-  the three harnesses, resumed sessions and sub-agents are untested; Claude Code's and Pi's
-  long-lived non-interactive modes were used in run 8.
+  adapters/qwen-code/README.md). The interactive interfaces of the three harnesses were used on
+  Linux (run 11, §14); resumed sessions, sub-agents and any harness on macOS or Windows are
+  untested.
 - **Shared values go to the model provider**, as everything the agent reads does.

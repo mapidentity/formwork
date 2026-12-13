@@ -66,6 +66,35 @@ about the second. Nothing here changes the first: the managed REPL keeps its aut
 whose benefit was measured there (Appendix B). Earlier revisions of this document mixed the two:
 the evidence for reloading came from the worker, the reasons against it from the developer's REPL.
 
+## Lessons from Step 0's interactive use (0.4.0 release)
+
+From run 11 of [loop-design.md §14](loop-design.md#14-results) (Claude Code, Pi and Qwen Code in
+their interactive interfaces, one project, one application, the local model) and the release
+review. Each is **[judgment]** from one round of use, to be weighed when attaching is built:
+
+1. **Restarts are ordinary.** The developer stopped and started the application mid-session;
+   formwork correctly said the new process's state was not known. A grant tied to runtime
+   identity (policy 5) will lapse as often as the developer restarts, so re-granting must be one
+   cheap, explicit step, never an automatic follow.
+2. **Several agents share one runtime.** With two or three agents open on one project, the
+   pointer had to name its destination, and one agent's edit was reported to the other as "not
+   by your tools". Evaluation in a shared runtime is the same problem with higher stakes: a
+   grant belongs to one agent session, not to the project, and one agent's definitions are
+   visible to the others (policy 10: separate namespaces are not isolation).
+3. **The harness and the project already have the dialogs.** When Stop held Claude Code on a
+   failed load, the agent asked the developer through its own question dialog; the choice of
+   agent happened in the project's inspector. Authorization prompts should likewise use the
+   harness's permission prompts and a formwork command the developer runs, not an interface of
+   formwork's own.
+4. **Agents reach for live evidence.** Told only "loaded", agents said "the running app has
+   picked up the change", or checked the page with `curl` (run 8). Attaching would give level-3
+   evidence (observed behaviour, §4 of loop-design.md); what an evaluation returns must then be
+   presented as an observation of one identified runtime at one time, like a load report.
+5. **Uncertain identity stays conservative.** The release added the *uncertain* runtime (a pid
+   without a comparable start time, loop-design.md §3): its reports are not used as evidence.
+   Policy 12 already asks again for such a process; the same check should decide which case
+   applies, so that the loop and attaching agree on what "the same process" means.
+
 ## Summary
 
 - **One more backend, no new tool.** An `nrepl` evaluation runtime behind the existing
