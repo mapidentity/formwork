@@ -14,17 +14,15 @@
                         (if (= :ok r)
                           (println (name f) "library: ready")
                           (do (println r) (System/exit 1)))))}
-  test:report {:doc "Test the project-side reporting library (report/) in Babashka, and on the JVM when the Clojure CLI is on the PATH"
+  test:report {:doc "Test the project-side reporting library (report/) in Babashka and, when the Clojure CLI is on the PATH, on the JVM; then resolve it as a git dependency the way a project does"
                :task (let [run "(require 'formwork.report-test 'formwork.stale-test) (let [r (clojure.test/run-tests 'formwork.report-test 'formwork.stale-test)] (System/exit (if (pos? (+ (:fail r) (:error r))) 1 0)))"]
                        (println "== Babashka")
                        (shell {:dir "report"} "bb" "-cp" "src:test" "-e" run)
                        (if (babashka.fs/which "clojure")
                          (do (println "== JVM")
                              (shell {:dir "report"} "clojure" "-M:test" "-e" run))
-                         (println "== JVM: skipped (no Clojure CLI on the PATH)")))}
-  report:jar {:doc "Build formwork-report's jar and pom for Clojars, reproducibly (report/target/); publishes nothing"
-              :task (shell "bb" "report/build.clj")}
-  report:check-jar {:doc "Build formwork-report's jar twice (identical?), then run the library's tests against it as a Maven dependency (JVM) and on the classpath (Babashka)"
-                    :task (shell "bb" "report/build.clj" "check")}
+                         (println "== JVM: skipped (no Clojure CLI on the PATH)"))
+                       (println "== As a git dependency")
+                       (shell "bb" "test/report_dependency.clj"))}
   test:pi {:doc "Drive the Pi extension through Pi's extension API (needs node and Pi installed; no model)"
            :task (shell "node test/pi/extension_test.mjs")}}}

@@ -387,16 +387,21 @@ Guarantees **[tested]** in §13:
 - `FORMWORK_REPORT=off` (or the system property `formwork.report=off`) makes every call a no-op.
 
 **Distribution.** It lives in this repository under `report/`, with its own `deps.edn`, and is
-used as a git dependency in a development alias:
+distributed only as a git dependency, in a development alias, at formwork's release tags:
 
 ```clojure
 :dev {:extra-deps {io.github.mapidentity/formwork-report
-                   {:git/url "https://github.com/mapidentity/formwork"
-                    :git/sha "…" :deps/root "report"}}}
+                   {:git/url "https://github.com/mapidentity/formwork.git"
+                    :git/tag "v0.4.0" :git/sha "…" :deps/root "report"}}}
 ```
 
-Leiningen and other setups copy the one file. A separate repository and a Clojars release wait
-for a concrete need (a user who cannot use a git dependency). **[judgment]**
+One repository, one release lifecycle, one set of tags: releasing formwork releases the library.
+It has no version of its own (`formwork.report/version` is the release's), no package registry
+and no jar. The Clojure CLI and Babashka need `:git/sha` next to the tag (a 7-character prefix
+is enough; they check that the tag names it), and `:deps/root` keeps everything but
+`report/src` off the project's classpath [tested: `test/report_dependency.clj`]. Compatibility
+between a project's library and an installed formwork is the protocol version, not the release
+(report/README.md, *Compatibility*). Leiningen and other setups copy the one file. **[judgment]**
 
 ## 11. Harness integration
 
@@ -591,8 +596,8 @@ formwork carries it to the agent.
 5. **Releases.** 0.3.0 was published without Step 0. Step 0 is the 0.4.0 candidate on this
    branch, experimental, with the defaults of existing users unchanged where no project reports
    ([releases/v0.4.0.md](releases/v0.4.0.md)); it is not published until reviewed.
-   `formwork-report` 0.1.0 is prepared for Clojars and not published
-   ([report/PUBLISHING.md](../report/PUBLISHING.md)).
+   `formwork-report` is distributed as a git dependency at formwork's release tags, with no
+   registry, jar or version of its own (§10).
 
 **Open:**
 1. **Evidence of leftover definitions.** After a load, the library could list the vars of that
@@ -602,8 +607,7 @@ formwork carries it to the agent.
 2. **Pointers whose only facets are `:element`, `:trace`, `:db` or `:value`** are not shown
    (review L4): the protocol keeps them for later tools.
 3. **The library writes synchronously under one lock** (review L8): a stuck file system stalls
-   the calling thread.
-4. **Clojars coordinates and group verification** are the maintainers' to choose and do.
+   the calling thread. Kept until use shows a problem.
 
 **Limitations of Step 0:**
 - **Same user, same state directory.** The application and the agent's hooks must resolve the

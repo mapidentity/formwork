@@ -198,3 +198,76 @@
   (is (nil? (report/show! 1 {:to {:id "s1"}})))
   (is (string? (report/pointed! {:var "demo.views/x"} {:to {:session "s1"}})))
   (is (= 2 (:dropped (report/status)))))
+
+(deftest the-api-returns-what-the-readme-says
+  ;; README "API": the return values, with reporting working, broken and off. A reporting
+  ;; problem never changes what the project's own function returns or throws.
+  (let [f (source! "(ns demo.views)\n")
+        boom (ex-info "app failure" {})
+        id? #(boolean (and (string? %) (re-matches #"r[0-9a-f]{16}-\d+" %)))
+        throws (fn [thunk] (try (thunk) :no-throw (catch Throwable t t)))
+        calls (fn []
+                {:watching (report/watching! {:loader "t"})
+                 :load (report/load! f (constantly :app-value))
+                 :load-throws (throws #(report/load! f (fn [] (throw boom))))
+                 :loaded (report/loaded! f {:content "(ns demo.views)\n"})
+                 :failed (report/failed! f boom {:content "(ns demo.views)\n"})
+                 :batch (report/batch (constantly :batch-value))
+                 :check (report/check! "tests" (constantly {:passed? true :summary "1 test"}))
+                 :check-false (report/check! "tests" (constantly false))
+                 :check-throws (throws #(report/check! "tests" (fn [] (throw boom))))
+                 :pointed (report/pointed! {:var "demo.views/card"})
+                 :show (report/show! {:a 1} {:label "x"})})]
+    (testing "working"
+      (let [r (calls)]
+        (is (true? (:watching r)))
+        (is (= :app-value (:load r)))
+        (is (identical? boom (:load-throws r)))
+        (is (id? (:loaded r)))
+        (is (id? (:failed r)))
+        (is (= :batch-value (:batch r)))
+        (is (= {:passed? true :summary "1 test"} (:check r)))
+        (is (false? (:check-false r)))
+        (is (identical? boom (:check-throws r)))
+        (is (id? (:pointed r)))
+        (is (id? (:show r)))
+        (is (= [:passed :failed :failed] (keep #(when (= :check/finished (:type %)) (:status %)) (events))))
+        (is (map? (report/status)))
+        (is (vector? (report/sessions)))
+        (is (re-matches #"sha256:[0-9a-f]{64}" (report/content-hash "x")))))
+    (testing "broken: nothing written, the project's values and exceptions unchanged"
+      (reset! @#'formwork.report/runtime nil)
+      (with-redefs-fn {#'formwork.report/base-dir (fn [] (io/file "/proc/1/formwork-not-here"))}
+        (fn []
+          (let [r (calls)]
+            (is (= {:watching nil :load :app-value :loaded nil :failed nil :batch :batch-value
+                    :check {:passed? true :summary "1 test"} :check-false false :pointed nil :show nil}
+                   (dissoc r :load-throws :check-throws)))
+            (is (identical? boom (:load-throws r)))
+            (is (identical? boom (:check-throws r)))
+            (is (pos? (:dropped (report/status))))))))
+    (testing "off: the same, and not even an attempt"
+      (reset! @#'formwork.report/runtime nil)
+      (System/setProperty "formwork.report" "off")
+      (try
+        (let [r (calls)]
+          (is (= :app-value (:load r)))
+          (is (identical? boom (:load-throws r)))
+          (is (every? nil? (map r [:watching :loaded :failed :pointed :show])))
+          (is (zero? (:dropped (report/status)))))
+        (finally (System/clearProperty "formwork.report"))))))
+
+(deftest concurrent-reports-are-all-written-in-order
+  (let [f (source! "(ns demo.views)\n")
+        ids (->> (range 8)
+                 (mapv (fn [t] (future (doall (for [i (range 25)]
+                                                (if (even? i)
+                                                  (report/loaded! f {:content (str "(ns demo.views) " t i)})
+                                                  (report/show! [t i])))))))
+                 (mapcat deref)
+                 vec)
+        es (events)]
+    (is (= 200 (count ids) (count (set ids))))
+    (is (every? some? ids))
+    (is (= (range 1 201) (map :seq es)) "one sequence, no gaps, no line torn")
+    (is (= (set ids) (set (map :id es))))))

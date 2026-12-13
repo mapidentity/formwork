@@ -12,7 +12,7 @@ from one more hook per prompt (below).
 
 ### Added
 
-- **formwork-report** (`report/`, version 0.1.0, versioned apart from formwork): a library
+- **formwork-report** (`report/`): a library
   with no dependencies, for the JVM and Babashka, that a project's development tools call:
   - `load!` around their own load of a file, and `loaded!`/`failed!` for loaders that report
     afterwards; `batch`, `watching!`, `check!`;
@@ -20,8 +20,8 @@ from one more hook per prompt (below).
   - `sessions` lists the agent sessions working on the project.
   It writes bounded EDN lines, one file per process, to `~/.cache/formwork/loop/`
   ([docs/loop-protocol.md](docs/loop-protocol.md)). It never throws into the project or changes
-  what the project's code does, and starts no thread. Not on Clojars yet
-  ([report/PUBLISHING.md](report/PUBLISHING.md)).
+  what the project's code does, and starts no thread. A project uses it as a git dependency at
+  formwork's release tag ([report/README.md](report/README.md)); it has no separate releases.
 - **Load results next to the agent's edit.** When a process of the project watches the edited
   file, the edit's hook waits up to 2 s for the project's report. It says whether the agent's
   text loaded or failed (with the project's error), matched by content hash, never by time.

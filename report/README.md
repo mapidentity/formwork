@@ -17,22 +17,54 @@ later on Java 11 or later, and for Babashka.
 
 ## Add it, for development only
 
+The library is distributed only as a git dependency on formwork's repository, at formwork's
+release tags. It has no releases, registry or version numbers of its own: the library of
+formwork 0.4.0 is the one at tag `v0.4.0`.
+
 ```clojure
-;; deps.edn
-:aliases
-{:dev {:extra-deps {io.github.mapidentity/formwork-report
-                    {:git/url "https://github.com/mapidentity/formwork"
-                     :git/sha "<a commit of the formwork repository>"
-                     :deps/root "report"}}}}
+;; deps.edn: in the alias you develop with, never in :deps
+{:aliases
+ {:dev {:extra-deps {io.github.mapidentity/formwork-report
+                     {:git/url "https://github.com/mapidentity/formwork.git"
+                      :git/tag "v0.4.0"
+                      :git/sha "SHA"
+                      :deps/root "report"}}}}}
 ```
 
-Version 0.1.0, versioned apart from formwork. It is prepared for Clojars as
-`io.github.mapidentity/formwork-report` but **not published yet** ([PUBLISHING.md](PUBLISHING.md));
-until it is, use the git dependency above or a local copy.
+- **`:git/sha`** is required: the Clojure CLI and Babashka refuse a `:git/tag` alone ("coord
+  with missing sha"). Use the first 7 characters of the commit the tag names. The release notes
+  of each release give the exact value (on GitHub and in `docs/releases/` on the main branch),
+  and you can look it up yourself: `git ls-remote https://github.com/mapidentity/formwork.git
+  'refs/tags/v0.4.0^{}'`. The tools check that the tag names that commit.
+- **`:git/url`** is needed because the library's name is not the repository's.
+- **`:deps/root "report"`** puts only this directory's `src` on your classpath: none of
+  formwork's own code, its adapters, tests or tools. The library has no dependencies.
+- Do not run `clojure -X:deps git-resolve-tags` on this entry: it fills in the SHA but drops
+  `:deps/root` (tested with the Clojure CLI 1.12.8.1686), and resolution then fails.
+
+Your application never needs it: keep it in the alias, and call it from `dev/` code only. The
+production classpath, and anyone who does not use the live loop, never sees it.
+
+**Babashka** (`bb.edn`, the same coordinate under `:deps`): Babashka resolves it without Java
+(tested with 1.13.231 and no `java` on the PATH).
+
+**Updating** is changing the tag and its SHA to a later release's. **Working on the library
+itself**, point the alias at a checkout instead:
+
+```clojure
+;; deps.edn: clojure -M:dev:report-local
+{:aliases {:report-local {:override-deps {io.github.mapidentity/formwork-report
+                                          {:local/root "../formwork/report"}}}}}
+```
+
+In `bb.edn`, replace the coordinate with `{:local/root "../formwork/report"}`.
+
+Once resolved, the library is in your git library cache (`~/.gitlibs`) and resolves again
+without network. Resolving it is your project's ordinary dependency step: formwork itself never
+downloads it, and formwork's hooks never download anything.
 
 Leiningen, or no git dependencies: copy `src/formwork/report.clj` into your development source
-directory. Nothing in production needs it, and nothing in your application should require it:
-call it from `dev/` code only.
+directory.
 
 ## Loader feedback
 
@@ -131,8 +163,9 @@ plus a gesture in the browser script that sends `{"type": "point", …}` where i
 
 Printed with at most 50 items per collection, 6 levels and 4,000 characters, and marked when
 cut. A lazy sequence is realized only as far as printed; a pending future, promise or delay is
-not waited for. Whatever you share reaches the agent and its model provider: share development
-data only.
+not waited for. Nothing is shared unless you call `show!`. What you share becomes part of the
+agent's conversation, and so goes to whatever model the agent uses: a cloud provider's, unless
+it runs locally. Share development data only.
 
 ### Several agents
 
@@ -183,33 +216,42 @@ variables as your application; they do when neither sets them.
 
 ## API
 
-Everything is in `formwork.report`. Every function returns quickly, never throws into your code
-(except `load!` and `check!` rethrowing your own exception) and does nothing with
-`FORMWORK_REPORT=off`.
+Everything is in `formwork.report`. Every function returns quickly and never throws into your
+code: `load!` and `check!` rethrow your own function's exception, the same object, and nothing
+else. When reporting fails (an unwritable directory, a report too large), the call returns as
+when it is off and `(status)` counts it as dropped; your function's value or exception is never
+changed. With `FORMWORK_REPORT=off`, nothing is written or attempted.
 
 | function | what it reports | returns |
 |---|---|---|
-| `(watching! {:loader "…" :paths ["src"] :root dir})` | that this process loads files under these paths when they change (formwork then waits for its report after an edit) | nil |
+| `(watching! {:loader "…" :paths ["src"] :root dir})` | that this process loads files under these paths when they change (formwork then waits for its report after an edit) | true, or nil when not recorded |
 | `(load! path f)`, `(load! path {:ns … :note …} f)` | calls `f`, your load of the file; then the file's content hash (when it held the same text before and after), the outcome, the error's message and position, the compiler's warnings | what `f` returns; rethrows what it throws |
-| `(loaded! path {:content text})`, `(failed! path ex {:content text})` | the same, for a loader that reports after the fact and knows the text it read (`:content`, or `:hash`) | nil |
+| `(loaded! path {:content text})`, `(failed! path ex {:content text})` | the same, for a loader that reports after the fact and knows the text it read (`:content`, or `:hash`) | the event id, or nil when not written |
 | `(batch f)` | groups the loads inside `f` as one reload (formwork names the other failures of the same reload) | what `f` returns |
-| `(check! name f)` | a check that ran in this process (`f` returns `{:passed? … :summary …}`) | what `f` returns; rethrows |
+| `(check! name f)` | a check that ran in this process (`f` returns true/false or `{:passed? … :summary …}`; a throw counts as failed) | what `f` returns; rethrows |
 | `(pointed! address)`, `(pointed! address {:via "inspector" :to {:session id} :ttl-s 600})` | the developer points at a place: facets `:file` `{:path :line :col}`, `:var`, `:ns` | the event id, or nil |
 | `(show! value)`, `(show! value {:label … :address … :to … :ttl-s …})` | a value the developer shares, printed with limits | the event id, or nil |
 | `(sessions)`, `(sessions {:all? true})` | nothing: reads the agent sessions working on this project, most recent first (`:session :harness :label :active-at`) | a vector |
 | `(status)` | nothing: where it writes, how many reports it wrote and dropped, the last problem | a map |
 | `(content-hash text-or-bytes)` | nothing: the protocol's hash, `"sha256:…"` | a string |
-| `version` | | `"0.1.0"` |
+| `version` | | the formwork release it is part of, `"0.4.0"` |
 
 ## Compatibility
 
 - **Clojure 1.10 or later on Java 11 or later, and Babashka** (tested: Clojure 1.12.4 on Java 25,
   Babashka 1.13.231). No dependencies. Linux and macOS; without POSIX file permissions (Windows)
   it writes nothing.
-- **Loop protocol version 1** ([loop-protocol.md](../docs/loop-protocol.md)). Library and
-  formwork are versioned apart; the protocol version is in every line. formwork reads version 1
-  and skips lines of versions it does not know; a library that writes a new version needs a
-  formwork that reads it.
+- **Three things have versions, and only one decides compatibility:**
+  - the **formwork release** (`v0.4.0`): the tag you depend on, and `version` here;
+  - the **library's API**: the functions above. Experimental, like the whole live loop: a later
+    release may change them, and its changelog says so;
+  - the **loop protocol** (`:v 1` in every line, [loop-protocol.md](../docs/loop-protocol.md)):
+    this decides whether an installed formwork understands your reports. Within version 1 only
+    additions are made, so any formwork from 0.4.0 on reads what any library of version 1
+    writes. A formwork that meets a version it does not know ignores those reports and says so
+    in `formwork doctor`; it never guesses their meaning. A new formwork release does not by
+    itself mean a new protocol version.
+- The library in your project and the formwork your agent runs need not be the same release.
 - **Independent of formwork, adapters and nREPL.** Without formwork it only writes files nobody
   reads; it starts no thread and opens no port.
 
@@ -219,9 +261,11 @@ Local patches, not proposed upstream, with scripted runs: conj-2026 (a file watc
 inspector, with a session chooser) and parens-to-production (a NIO watcher with a tools.reader
 load for views, a dev WebSocket relay): [examples/loop](../examples/loop/README.md).
 
-## Tests and the jar
+## Tests
 
 `bb test:report` in the formwork repository runs `report/test` in Babashka and, when the Clojure
-CLI is installed, on the JVM. `bb report:jar` builds the jar and pom reproducibly;
-`bb report:check-jar` builds twice, compares, and runs the same tests against the jar as a
-Maven dependency.
+CLI is installed, on the JVM. Then `test/report_dependency.clj` resolves the library from a
+throwaway git repository the way a project does (tag and SHA, `:deps/root`), on the JVM and on
+Babashka without Java. It checks that only `report/src` reaches the project, that a tag pins
+the version and a newer one updates it, that a local override works, and that a resolved
+dependency resolves again with the repository unreachable. CI runs both on Linux and macOS.

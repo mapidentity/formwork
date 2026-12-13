@@ -1,4 +1,5 @@
-# Unit and end-to-end tests on Linux and macOS, and the Pi extension tests on Linux.
+# Unit and end-to-end tests and the reporting library's tests (Babashka, JVM, as a git dependency)
+# on Linux and macOS, and the Pi extension tests on Linux.
 # No model is involved. Test failures are also reported as annotations.
 name: test
 on:
@@ -39,15 +40,18 @@ jobs:
       - name: End-to-end tests
         shell: bash
         run: bb test:integration 2>&1 | tee e2e.log; exit "${PIPESTATUS[0]}"
+      - name: Reporting library (Babashka, JVM, and as a git dependency)
+        shell: bash
+        run: bb test:report 2>&1 | tee report.log; exit "${PIPESTATUS[0]}"
       - name: Static analysis
-        run: clj-kondo --lint src test --fail-level error
+        run: clj-kondo --lint src test report/src report/test --fail-level error
       - name: Report test failures as annotations
         if: failure()
         shell: bash
         run: |
-          for f in unit.log e2e.log; do
+          for f in unit.log e2e.log report.log; do
             [ -f "$f" ] || continue
-            msg=$(grep -E -A8 "^(FAIL|ERROR) in|^Ran [0-9]+ tests|Exception|----- Error" "$f" | head -120 \
+            msg=$(grep -E -A8 "^(FAIL|ERROR) in|^Ran [0-9]+ tests|Exception|----- Error|^  FAIL" "$f" | head -120 \
                   | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
             [ -n "$msg" ] && echo "::error title=${{ matrix.os }} $f::$msg"
           done
@@ -56,9 +60,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for f in unit.log e2e.log; do
+          for f in unit.log e2e.log report.log; do
             [ -f "$f" ] || continue
-            msg=$(grep -E "^Ran [0-9]+ tests|failures, .* errors|^skipped:" "$f" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            msg=$(grep -E "^Ran [0-9]+ tests|failures, .* errors|^skipped:|^  skipped|dependency check" "$f" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
             echo "::notice title=${{ matrix.os }} $f::$msg"
           done
   pi-extension:
