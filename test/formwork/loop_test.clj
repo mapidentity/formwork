@@ -210,6 +210,19 @@
       (load! root "src/a.clj")
       (is (= #{["src/a.clj" :loaded]} (states root "s1"))))))
 
+(deftest an-ended-runtime-that-never-reported
+  (let [root (project! "p" {"src/a.clj" "(ns a)\n"})]
+    (watching! root)
+    (agent-edit! root "s1" "src/a.clj" "(ns a)\n(def e 1)\n")
+    (is (= #{["src/a.clj" :pending]} (states root "s1")))
+    (let [hf (first (fs/glob (loop/dir) "*.runtime.edn"))
+          h (edn/read-string (slurp (str hf)))]
+      (spit (str hf) (pr-str (assoc h :pid 999999999 :process-start "1970-01-01T00:00:00Z"))))
+    (is (empty? (loop/assess root "s1")) "not pending: it will never report")
+    (let [t0 (System/currentTimeMillis)]
+      (loop/stop! root "s1" {:wait-ms 1000 :stop :block})
+      (is (< (- (System/currentTimeMillis) t0) 500) "and nothing to wait for"))))
+
 (deftest batches-and-checks
   (let [root (project! "p" {"src/a.clj" "(ns a)\n" "src/b.clj" "(ns b (:require a))\n"})]
     (watching! root)

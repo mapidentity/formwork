@@ -1,0 +1,155 @@
+diff --git a/deps.edn b/deps.edn
+index 6b23a03..dd929c7 100644
+--- a/deps.edn
++++ b/deps.edn
+@@ -9,6 +9,8 @@
+  {;; Code and libraries only used in development
+   :dev {:extra-paths ["dev"]
+         :extra-deps {org.clojure/data.json       {:mvn/version "2.5.2"}
++                     ;; reports loads and pointers to a coding agent (formwork's live loop)
++                     io.github.mapidentity/formwork-report {:local/root "../formwork/report"}
+                      org.clojure/tools.reader    {:mvn/version "1.5.0"}
+                      org.clojure/tools.namespace {:mvn/version "1.5.0"}}}
+   
+diff --git a/dev/dev/editor.clj b/dev/dev/editor.clj
+index cd11b77..4042526 100644
+--- a/dev/dev/editor.clj
++++ b/dev/dev/editor.clj
+@@ -6,7 +6,8 @@
+     [clojure.java.shell :as shell]
+     [clojure.string :as str]
+     [dev.socket :as socket]
+-    [dev.inspector :as inspector]))
++    [dev.inspector :as inspector]
++    [formwork.report :as report]))
+ 
+ (defn- resolve-src
+   "The trust boundary: a browser can send any string. Canonicalize and
+@@ -44,6 +45,17 @@
+           (socket/send1! ch {:type "open-result" :ok false :error (.getMessage e)}))))
+     (socket/send1! ch {:type "open-result" :ok false :error (str "unresolved: " src)})))
+ 
++(defn- handle-point!
++  "A browser pointed at a source location for the coding agent (Shift+click
++  in inspect mode): confine the path as for open, and report the address;
++  formwork attaches it to the developer's next message to the agent."
++  [ch {:keys [src line col]}]
++  (if-let [f (resolve-src src)]
++    (let [id (report/pointed! {:file {:path (.getPath f) :line line :col col}}
++                              {:via "inspector"})]
++      (socket/send1! ch {:type "point-result" :ok (boolean id)}))
++    (socket/send1! ch {:type "point-result" :ok false :error (str "unresolved: " src)})))
++
+ (defn- handle-cursor!
+   "Editor cursor moved: confine the path, resolve it against the span index,
+   broadcast the matching highlight to every browser."
+@@ -61,6 +73,7 @@
+   [ch msg]
+   (case (:type msg)
+     "open" (handle-open! ch msg)
++    "point" (handle-point! ch msg)
+     "hello" (swap! socket/roles assoc ch (keyword (or (:role msg) "browser")))
+     "cursor" (do (swap! socket/roles assoc ch :editor)
+                  (handle-cursor! msg))
+diff --git a/dev/dev/watcher.clj b/dev/dev/watcher.clj
+index 6991415..28b66db 100644
+--- a/dev/dev/watcher.clj
++++ b/dev/dev/watcher.clj
+@@ -17,7 +17,8 @@
+     [clojure.tools.namespace.file :as ns-file]
+     [clojure.tools.namespace.track :as ns-track]
+     [dev.socket :as socket]
+-    [dev.inspector :as inspector]))
++    [dev.inspector :as inspector]
++    [formwork.report :as report]))
+ 
+ ;; --- change detection: poll modified times under the watched directories ---
+ ;; A real application would use java.nio's WatchService; polling behaves the
+@@ -91,9 +92,11 @@
+   look healthy while showing stale output."
+   [path]
+   (try
+-    (if (view-file? path)
+-      (inspector/tr-load! path)
+-      (load-file path))
++    ;; formwork.report/load! returns what the load returns and rethrows what
++    ;; it throws; it tells a coding agent which text of the file loaded
++    (report/load! path #(if (view-file? path)
++                          (inspector/tr-load! path)
++                          (load-file path)))
+     (println "reloaded" path)
+     true
+     (catch Throwable e
+@@ -121,14 +124,15 @@
+     (let [paths (into {}
+                   (map (fn [[f n]] [n (project-path f)]))
+                   (::ns-file/filemap t))
+-          [loaded ok?] (reduce (fn [[loaded _] ns-sym]
+-                                 (if-let [path (paths ns-sym)]
+-                                   (if (load-one! path)
+-                                     [(conj loaded ns-sym) true]
+-                                     (reduced [loaded false]))
+-                                   [(conj loaded ns-sym) true]))
+-                               [[] true]
+-                               (::ns-track/load t))]
++          [loaded ok?] (report/batch
++                         #(reduce (fn [[loaded _] ns-sym]
++                                    (if-let [path (paths ns-sym)]
++                                      (if (load-one! path)
++                                        [(conj loaded ns-sym) true]
++                                        (reduced [loaded false]))
++                                      [(conj loaded ns-sym) true]))
++                                  [[] true]
++                                  (::ns-track/load t)))]
+       (reset! tracker (update t ::ns-track/load #(drop (count loaded) %)))
+       (when (and ok?
+                  (some #(when-let [path (paths %)] (not (view-file? path)))
+@@ -160,6 +164,7 @@
+   []
+   (when-not @watcher
+     (prime-tracker!)
++    (report/watching! {:loader "dev.watcher" :paths source-dirs})
+     (reset! watcher
+       (doto (Thread.
+               (fn []
+diff --git a/static/dev/inspector.js b/static/dev/inspector.js
+index bd094e4..df567de 100644
+--- a/static/dev/inspector.js
++++ b/static/dev/inspector.js
+@@ -77,6 +77,9 @@
+     ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/dev/ws');
+     ws.onmessage = function (e) {
+       var m = JSON.parse(e.data);
++      if (m.type === 'point-result') {
++        flash(m.ok ? 'pointed out to the agent' : 'point failed: ' + (m.error || ''), !!m.ok);
++      }
+       if (m.type === 'open-result') {
+         if (!m.ok) flash('open failed: ' + (m.error || ''), false);
+       } else if (m.type === 'highlight') {
+@@ -87,6 +90,17 @@
+   }
+   connect();
+ 
++  // Shift+click: point the coding agent at the element's source instead of
++  // opening it (formwork attaches it to your next message to the agent)
++  function sendPoint(src) {
++    var p = src.split(':'), col = +p.pop(), line = +p.pop();
++    if (ws && ws.readyState === 1) {
++      ws.send(JSON.stringify({ type: 'point', src: p.join(':'), line: line, col: col }));
++    } else {
++      flash('dev socket not connected', false);
++    }
++  }
++
+   function sendOpen(src) {
+     // src is "file:line:col" — peel the numbers off the right
+     var p = src.split(':'), col = +p.pop(), line = +p.pop();
+@@ -289,7 +303,7 @@
+     if (!enabled || ours(e.target)) return;
+     e.preventDefault();
+     e.stopPropagation(); // inspect mode swallows the app's click
+-    if (current.length) sendOpen(current[sel].src);
++    if (current.length) (e.shiftKey ? sendPoint : sendOpen)(current[sel].src);
+   }
+ 
+   // --- reverse: editor cursor → on-screen element ---

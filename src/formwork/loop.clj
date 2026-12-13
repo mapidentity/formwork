@@ -232,7 +232,9 @@
                              :let [evs (by-rt (:runtime h))
                                    mine (loads-of evs path (:hash cur))
                                    latest (last mine)]
-                             :when (or latest (watches? h path))]
+                             ;; a runtime that ended without reporting this revision says
+                             ;; nothing about it, and will not
+                             :when (or latest (and (:live? h) (watches? h path)))]
                          (cond
                            ;; a revision older than the runtime's watch was loaded, or not, when
                            ;; the application started: nothing says which
@@ -328,8 +330,8 @@
       :unknown (if restarted?
                  (str (app runtime) " started watching after your last edit of " p
                       " and has not reported loading it since; whether it runs this version is not known.")
-                 (str "The project's application that loaded " p " as you left it has ended; whether the one"
-                      " running now has loaded it is not known."))
+                 (str "The project's application that reported on " p " as you left it has ended; whether"
+                      " a running one has this version loaded is not known."))
       :superseded (str p " changed after your last edit (not by your tools). Loads of it are no longer reported to you.")
       nil)))
 
