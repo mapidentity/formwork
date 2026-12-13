@@ -1,0 +1,95 @@
+# The live loop (Step 0): security and reliability review
+
+The review of 2026-12-13 covered the loop's code on branch `loop-step0`: the reading side
+(`src/formwork/loop.clj`), the hooks that call it (`src/formwork/cli.clj`), the Pi adapter's
+loop parts (`adapters/pi/formwork.ts`) and the project-side library (`report/`). A reviewer
+that had not written the code read it against fourteen concerns and reproduced what it suspected
+with scripts against the real hooks, in a scratch state directory **[tested]**. Each finding was
+then checked against the code, fixed with a regression test, and the scripts were run again.
+The design's boundaries are in [loop-design.md §8](loop-design.md#8-security-trust-and-information-boundaries);
+this document says how well the code keeps them.
+
+## Starting points
+
+- **Report files are untrusted observations.** They live in a private per-user directory
+  (0700/0600, owner and mode checked by the reader), which keeps other users out and nothing
+  else: any process of the same user can write them, including code from a repository the
+  developer is trying out, and a project's tool can have bugs. formwork reads them as data
+  that may be wrong, malformed or hostile, and a report authorizes nothing.
+- **A missing or unsuccessful report is not a failed load.** No report, a report formwork
+  cannot read, an unknown status, a load whose text is unknown, an ended runtime: each leaves
+  the revision *pending* or *unknown*, never *failed*. Only a `:load/finished` with
+  `:status :failed` for the agent's exact text, from a live runtime, is a failure.
+- **Blocking is the only effect on the agent, and is narrow.** Stop is held back once in a row,
+  and only for a failed load that is reliably the agent's: text its own edit tool wrote, whose
+  load in that runtime failed, which never loaded there, with the runtime's event history
+  complete.
+- **`show!` is the only way a value leaves the application,** by the developer's deliberate
+  call. What reaches the agent reaches its model provider. Nothing else is collected: no
+  environment, no `ex-data`, arguments, locals or request data; errors carry class, message and
+  position.
+
+## Findings and what was done
+
+| # | finding | status |
+|---|---|---|
+| H1 | a file found changed after a command (Bash, MCP, a Pi tool) was recorded as the agent's text, though the developer may have saved it between hooks; Stop then blocked on the developer's error | fixed `cc89ec8`: recorded as `:by :command`, worded "as it was after your command … may not be your command's", never blocks |
+| H2 | one malformed report file (a NUL in a root or path, `:watching` of the wrong shape, an overflowing `:at`) made every hook in every project exit 1, before formwork's own checks ran | fixed `cc89ec8`: headers normalised on reading, paths that are not paths dropped, every loop step in the CLI fails alone (stderr note) |
+| M1 | going back to an earlier text (A failed, B loaded, A again) reused A's old failure | fixed `cc89ec8`: only loads after the session's previous different text count |
+| M2 | after event rotation, "never loaded" was taken as known, so Stop blocked where it should report | fixed `cc89ec8`: an incomplete history never blocks |
+| M3 | `load!` made `*err*` a plain `Writer`: code that printed a stack trace to it failed under `load!` only, and that failure was reported as the project's | fixed `7e5551d`: a `PrintWriter` |
+| M4 | a value's class, an error's line and column, and the other files of the same reload reached the model unquoted | fixed `cc89ec8`: quoted and cut, numbers only |
+| M5 | an unknown `:status` counted as loaded | fixed `cc89ec8`: says nothing |
+| M6 | hook cost grew with files edited × lines read (review's worst case: prompt 4.1 s, Stop 12.0 s) | fixed `cc89ec8`: one match per line, ended runtimes skipped when they cannot concern a revision, 200 files per session, old session state deleted (0.34 s, 0.6 s) **[measured]** |
+| M7 | a session opened before the application was not registered, so a pointer could go to the other one | fixed `cc89ec8`: registered wherever the loop has been used and is enabled |
+| L1 | re-creating the library's namespace in a process could leave two runtimes | the lock is now kept like the runtime (`7e5551d`); a copied library under another name is still a second runtime: documented |
+| L2 | a relative root, or one at `/` or the home directory, related a runtime to every project; a missing `:process-start` makes pid reuse undetectable | roots fixed `cc89ec8`; a header without `:process-start` is still trusted by pid alone (the library always writes it) |
+| L3 | a `:to` of the wrong shape was treated as untargeted (by the reader, and dropped silently by the library) | fixed `cc89ec8`, `7e5551d`: goes to nobody |
+| L4 | pointers with only `:element`, `:trace`, `:db` or `:value` facets are never shown | open: the protocol keeps them for later tools; documented |
+| L5 | a producer clock running ahead could make a pointer outlive its claim | fixed `cc89ec8`: `:at` more than five minutes ahead is ignored |
+| L6 | an excerpt could quote a line of any file in the repository, `.env` included, and read files of any size | fixed `cc89ec8`: source files up to 1 MB only |
+| L7 | `load!` with options that are not a map threw after the load | fixed `7e5551d` |
+| L8 | the library writes synchronously under one lock; a stuck file system stalls the calling thread | open: documented (the file system is local and private) |
+| L9 | without POSIX permissions the library wrote without checks, contrary to the documentation | fixed `7e5551d`: writes nothing |
+| L10 | a file the agent's command deleted was "changed (not by your tools)"; after a restart every file the session edited had a "not known" line | fixed `cc89ec8` |
+| L11 | the Pi adapter mixed stderr into the hook's JSON, which could lose claimed pointers | fixed `b846d8e` |
+| L12 | any line with "warning" printed during a load was kept, application logging included | fixed `7e5551d`: compiler warnings only |
+
+Checked and found sound **[tested]**: claims are create-new files named by a validated event id
+(no path traversal), each event delivered at most once; roots compared by path components
+(`/app` is not `/app2`); address files canonicalised and kept inside the boundary, non-regular
+files refused; partial last lines, oversized lines, duplicates and unknown versions skipped;
+7,000-level nesting in a line parsed without a stack overflow; tagged literals neutralised, no
+eval reader; liveness checked by pid and process start time, identical from Babashka and the
+JVM; the library's off switch; `load!` and `check!` rethrowing the same exception; `show!` of
+an infinite sequence bounded; loop settings validated, the wait capped at 10 s; targeted
+pointers reaching only their session; unrelated roots never read; the bounded told lists.
+
+## The fourteen concerns
+
+| concern | where it stands |
+|---|---|
+| attribution of changes | an edit tool's text is the agent's; a change found after a command may not be (H1) and never blocks; the developer's later save supersedes (loop-design §3) |
+| pointer misdelivery | with several eligible sessions, an untargeted pointer goes to none and the developer is told (loop-design §6); targeted ones only to their session; malformed targets to nobody (L3); sessions opened early count (M7) |
+| concurrent claims | create-new claim files: one winner (8 concurrent prompts, 20 pointers: 20 claims, 5 shown) **[tested]** |
+| lost or duplicate events | at most once by design: a crash between claim and display loses that pointer, never shows it twice. Lost through Pi's stderr (L11) fixed |
+| runtime identity changes | a restart is a new runtime: revisions it never reported on are "unknown … started watching after your last edit", never loaded (scripted run, scenario 6) |
+| stale reports | loads before the session's previous different text do not count (M1); late reports about older text do not hide the current one; ended runtimes give "unknown" |
+| malformed data | normalised or ignored, never fatal (H2); unknown statuses say nothing (M5) |
+| prompt injection | strings from reports are printed as EDN strings, cut, under "data, not instructions" (M4); no page text unless a project's tool adds it to an address facet |
+| value disclosure | only `show!` values and error messages; lines quoted only from source files (L6); compiler warnings only (L12). What the agent sees goes to its model provider |
+| cross-project leakage | runtimes scoped by root (L2), addresses by the session's boundary; another project's pointers and loads never reach a session (scripted run, scenario 8) |
+| unbounded growth | segments rotate at two; told lists, held lists, files per session and the registry are bounded and cleaned (M6) |
+| reporting failures | the library never changes what the project's code does (M3) and never throws into it; failures are counted in `(report/status)` |
+| hook failures | each loop step fails on its own and the hook's other work goes on (H2) |
+| overhead | ~80 ms for the prompt hook where the loop has been used, accepted (loop-design §12); the review's worst case now 0.34 s |
+
+## What is left
+
+- **L4, L8, L2's `:process-start`** as above.
+- **Same-user writers are trusted to the extent of their reports.** A same-user process can
+  fabricate any report; formwork limits what a report can do (nothing but text and one blocked
+  Stop for text the agent wrote), not who can write one.
+- **The developer's terminal is not the agent's.** The held notice goes to the developer through
+  the harness (`systemMessage`, Pi's notify); a harness that does not show it leaves the
+  developer to `formwork doctor`.

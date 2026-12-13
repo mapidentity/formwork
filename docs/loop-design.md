@@ -307,11 +307,15 @@ At `Stop` (Pi: `agent_before_settle`), before the existing checks' decision:
 1. **Pending revisions get one more bounded wait**, `:loop/wait-ms` at most, for all of them
    together. Never longer: the agent's stop is never held up indefinitely.
 2. **Block once** (the existing rule: not again while `stop_hook_active`) when a current
-   revision of the agent is *failed* in a live runtime **and never loaded there**. The reason
-   gives the reported error, as for failing tests.
+   revision of the agent, written by its edit tool, is *failed* in a live runtime **and never
+   loaded there**, and that runtime's events can all still be read. The reason gives the
+   reported error, as for failing tests.
 3. **Report, do not block**, for everything else: a revision that loaded and later failed (its
-   text did not change, so something else did), failures in the same reload of files the agent
-   did not change, pending and unknown revisions. Superseded revisions are not mentioned.
+   text did not change, so something else did), a change found after a command (it may be the
+   developer's save between two hooks: the hook cannot tell), a failure after the runtime's
+   older events were rotated away (whether it ever loaded is not known), failures in the same
+   reload of files the agent did not change, pending and unknown revisions. Superseded
+   revisions are not mentioned.
 4. `:loop/stop :report` turns step 2 into a report; `:off` says nothing at Stop.
 
 This keeps the continuation bounded and owned: the agent is held back only for a failure of the
@@ -423,7 +427,16 @@ Delivering one waiting pointer: 126 ms for the `UserPromptSubmit` hook.
   row is a full 512 KB of shared values, all parsed for pointers.
 - **The new `UserPromptSubmit` hook** is one more formwork start per prompt the developer
   writes: about 80 ms, whether or not anything reports. It runs while the harness prepares the
-  model request.
+  model request. **Accepted (review of 2026-12-13):** no shell-level shortcut and no second copy
+  of the state-directory rule to avoid it; `formwork.loop` stays lazily loaded. To be revisited
+  only if developers notice it in real use.
+- **After the security review** (`cc89ec8`; same script, 2026-12-13) **[measured]**: without a
+  `loop` directory the hooks match 0.3.0 (132 / 84 / 84 ms against 135 / 82 / 83); where the
+  loop has been used, sessions register at every prompt and stop, so the rows with reports read
+  168 / 103 / 101, 165 / 125 / 123 and 173 / 125 / 124 ms, and one waiting pointer 137 ms. The
+  review's heaviest case (300 edited files, 20 ended runtimes of 512 KB, a silent watcher) went
+  from 4.1 s to 0.34 s for the prompt hook and from 12.0 s to 0.6 s for Stop
+  ([loop-security-review.md](loop-security-review.md)).
 - **The wait.** With a watcher polling every 100 ms, the edit hook's total stayed within 30 ms of
   the baseline: the watcher reported while formwork ran its own checks. A slower loader makes the
   hook wait, at most `:loop/wait-ms`.
@@ -526,6 +539,28 @@ Runs 2 and 4 show agents doing more than the pointer asked (their own verificati
 places to change); runs 3 and 6 show the feedback being true and incomplete, as designed. The
 questions are for the experiments of [loop-research-plan.md](loop-research-plan.md).
 
+### The second round (2026-12-13): two agents, two projects, a real browser
+
+Runs 8–10 used the session registry (§6) and the projects' own inspectors, with a headless
+Chromium doing the developer's Shift+clicks **[tested]**:
+
+| # | setup | what was done | what happened |
+|---|---|---|---|
+| 8 | conj-2026; Claude Code and Pi, both real (the local model), both open | Shift+click on a recipe's difficulty dots; the inspector asked which agent; the developer chose Pi; both agents were then asked "Make the element I pointed at twice as large … If I did not point at anything, say so and change nothing." | Pi alone received the pointer (`views.clj:41:6`, inside `(defn difficulty …)`), added a 14 px size to that element, was told `loaded src/demo/ui/views.clj as you left it`, and checked the page with `curl`. Claude Code received nothing, said it had been pointed at nothing, and changed nothing. One claim file, Pi's |
+| 9 | conj-2026, two checkouts; hooks called as the harnesses call them ([examples/loop/demo.mjs](../examples/loop/demo.mjs)) | nine scenarios: no agent yet; a choice between two sessions; an untargeted pointer with two sessions; loaded, failed, Stop, the fix; the developer's own edit; a restart; two processes of one project; another application; a session that ends | every expectation held, after two fixes (below); again after the review's fixes |
+| 10 | parens-to-production with its own hot reload, relay and overlay ([demo-p2p.mjs](../examples/loop/demo-p2p.mjs)) | pointing with and without a choice; an edit of a view namespace (loaded through the project's tools.reader path and visible in the page); a failed load, Stop, the fix; a namespace that is not a view; the developer's edit | every expectation held |
+
+**Defects found:** in run 9, a fix that restored the text of an earlier, already told load was
+never told (`a2f253a`), and the SessionEnd hook exited 1 (`a2f253a`). The review that followed
+found two high, seven medium and twelve low issues, fixed or documented in
+[loop-security-review.md](loop-security-review.md).
+
+**What these show and do not.** Run 8 is a demonstration (n = 1): the addressing works with real
+agents and a real developer-facing choice, and a model given no pointer did not invent one. Runs
+9 and 10 are deterministic checks of formwork's side with real hooks, real loaders and a real
+browser; the agents' edits in them are scripted. None of them measures whether agents do better
+work with the loop ([loop-research-plan.md](loop-research-plan.md)).
+
 ## 15. Not in scope
 
 formwork does not become a browser inspector, an editor, a debugger, a tracing engine, a
@@ -533,37 +568,56 @@ database abstraction, a component lifecycle manager, a central server or an agen
 it does not replace the project's development environment. The project's tools produce evidence;
 formwork carries it to the agent.
 
-## 16. Open decisions and limitations
+## 16. Decisions and limitations
 
-**For review before anything is built** (each expands scope or touches the developer's runtime):
-1. **Targeting a session from the project's side.** `:to {:session id}` works, but the project
-   cannot know the ids. Letting formwork publish its live sessions (a file per session: id,
-   harness, root) would let an inspector offer "send to …". Not built: it adds a registry the
-   project reads, and decides how sessions are named to the developer.
-2. **The prompt hook's start cost** (§12, about 80 ms per prompt, for every user). The launcher
-   could skip Babashka when no `loop` directory exists, but it would have to repeat formwork's
-   state-directory rule in shell, where `$HOME` and Java's `user.home` can differ, and a mistake
-   there silently loses pointers. Left as is.
-3. **Releasing.** The branch is not merged; `formwork-report` is not on Clojars; no version is
-   promised. 0.3.0 stays separate.
+**Decided in the review of 2026-12-13:**
+1. **Session targeting** is built: the registry and the rules of §6 (loop protocol §8). The
+   project owns the interface (conj-2026's and parens-to-production's inspectors ask which
+   session); formwork provides the addresses and the delivery.
+2. **The prompt hook's start cost** (§12) is accepted as it is: no shell shortcut, no second
+   copy of the state-directory rule, `formwork.loop` loaded lazily.
+3. **Stale definitions** are reported, not repaired: formwork never resets the runtime or
+   removes vars (§4, five levels of evidence).
+4. **nREPL** policies are adopted for a later step ([nrepl-design.md](nrepl-design.md)); no
+   live attachment is built.
+5. **Releases.** 0.3.0 was published without Step 0. Step 0 is the 0.4.0 candidate on this
+   branch, experimental, with the defaults of existing users unchanged where no project reports
+   ([releases/v0.4.0.md](releases/v0.4.0.md)); it is not published until reviewed.
+   `formwork-report` 0.1.0 is prepared for Clojars and not published
+   ([report/PUBLISHING.md](../report/PUBLISHING.md)).
+
+**Open:**
+1. **Evidence of leftover definitions.** After a load, the library could list the vars of that
+   namespace that the new text no longer defines and the load did not touch (the rename case),
+   as an observation, changing nothing. Not built: whether agents use it, and what its false
+   positives cost (macro-generated names, vars added from a REPL), are research questions.
+2. **Pointers whose only facets are `:element`, `:trace`, `:db` or `:value`** are not shown
+   (review L4): the protocol keeps them for later tools.
+3. **The library writes synchronously under one lock** (review L8): a stuck file system stalls
+   the calling thread.
+4. **Clojars coordinates and group verification** are the maintainers' to choose and do.
 
 **Limitations of Step 0:**
 - **Same user, same state directory.** The application and the agent's hooks must resolve the
   same directory (`FORMWORK_STATE_DIR`, `XDG_CACHE_HOME`, or the home directory). If they do not,
   nothing is reported and nothing says why, except `formwork doctor` listing no process.
-- **Linux and macOS only.** The library refuses to write without POSIX permissions, so on
-  Windows every call should be a no-op, counted as dropped by `(report/status)` **[read]**;
-  neither Windows nor macOS was tested.
+- **Linux and macOS only.** Without POSIX permissions the library writes nothing (each call
+  counted as dropped by `(report/status)`); neither Windows nor macOS was tested.
 - **The `:bracketed` ABA case** (§3) and **loaders that cannot say which text they read**
   (tools.namespace's `refresh`; `:basis :unknown`): never attributed, so never reported.
-- **Loaded is not running** (§4), as run 3 shows. formwork does not detect captured functions,
-  stale vars or components that need a restart.
+- **Loaded is level 2 of five** (§4). formwork does not detect captured functions, stale vars or
+  components that need a restart, and a successful load says nothing about a fresh process.
+- **Changes found after a command** (Bash, MCP, a Pi tool) may be the developer's; they are
+  reported as such and never block Stop.
+- **At most once.** A pointer is claimed before it is shown; a crash in between loses it.
+- **Sessions register once the loop has been used on the machine** (the `loop` directory
+  exists); before the very first report, a pointer waits for the first session that asks.
 - **Each reporting process leaves a runtime**, also a one-off `bb -e` that only points: ended
-  ones are read until their files are deleted after seven days (50 of them cost about 15 ms per
+  ones are read until their files are deleted after seven days (50 of them cost about 20 ms per
   hook, §12).
 - **The wait is a budget.** A load slower than `:loop/wait-ms` is reported at a later hook.
 - **Harness details.** Qwen Code HTML-escapes hook text in tool results (`<` as `&lt;`,
   adapters/qwen-code/README.md); its stream does not show hook output. Interactive sessions of
-  all three harnesses, resumed sessions and sub-agents are untested.
+  the three harnesses, resumed sessions and sub-agents are untested; Claude Code's and Pi's
+  long-lived non-interactive modes were used in run 8.
 - **Shared values go to the model provider**, as everything the agent reads does.
-
