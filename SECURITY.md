@@ -24,7 +24,7 @@ public issue.
 | `formwork snapshot --deps`, REPL start | on request | **yes** for Leiningen (`project.clj` is a program) and for dependency resolution (`clojure -Spath`, `bb`), which may download | the caller |
 | `formwork guard on` | on request | no; adds one dependency to your `~/.clojure/deps.edn` (its guard files live in `~/.local/share/formwork`), so your own JVM test runs get the deadline and short reports; `formwork guard off` removes it | you |
 | `formwork setup` | on request | no; downloads clj-kondo (Babashka's pod registry, GitHub) and the formatter library (Clojars, Maven Central) | you |
-| reading the project's load reports and pointers (the live loop; experimental, branch `loop-step0`) | on, but inert until a process of the project reports through `formwork-report` | no: formwork reads files the project's process wrote and runs nothing there | you, by adding `formwork-report` to your development alias; off with `FORMWORK_LOOP=off` |
+| reading the project's load reports and pointers (the live loop; experimental, since 0.4.0) | on, but inert until a process of the project reports through `formwork-report` | no: formwork reads files the project's process wrote and runs nothing there | you, by adding `formwork-report` to your development alias; off with `FORMWORK_LOOP=off` |
 
 Discovering a project's commands (bb tasks, `deps.edn` aliases, `Makefile` targets,
 `package.json` scripts) only *reads* files. A discovered command runs only for its purpose

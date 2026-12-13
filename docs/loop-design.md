@@ -1,6 +1,6 @@
 # The live development loop, Step 0: design
 
-Status: **Step 0, experimental** (branch `loop-step0`, 2026-12-13). The wire format is
+Status: **Step 0, experimental** (the 0.4.0 candidate, branch `loop-step0`, 2026-12-13). The wire format is
 specified in [loop-protocol.md](loop-protocol.md). Claims are labelled as in
 [DESIGN.md](DESIGN.md): **[measured]**, **[tested]**, **[read]**, **[judgment]**,
 **[hypothesis]**. Results of the implementation are in §13 and §14.

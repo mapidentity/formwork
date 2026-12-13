@@ -6,7 +6,7 @@ agents with automatic Clojure syntax repair, project-aware diagnostics, and boun
 > *Formwork*: the temporary mould that holds concrete in shape while it sets. Here: the tooling
 > that holds forms in shape while a model writes them.
 
-**Version 0.3.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Version 0.4.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -50,7 +50,7 @@ You need **[Babashka](https://babashka.org)** (tested with 1.13.231; older versi
 ```sh
 pi install git:github.com/mapidentity/formwork            # for you
 pi install -l git:github.com/mapidentity/formwork         # for this project only (.pi/settings.json)
-pi install git:github.com/mapidentity/formwork@v0.3.0     # pinned to a release
+pi install git:github.com/mapidentity/formwork@v0.4.0     # pinned to a release
 ```
 
 | | |
@@ -73,7 +73,7 @@ Inside Claude Code: `/plugin marketplace add mapidentity/formwork`, then
 | | |
 |---|---|
 | update | `claude plugin marketplace update formwork`, then `claude plugin update formwork@formwork`. Updates arrive with each release (a new version number) |
-| pin | `claude plugin marketplace add mapidentity/formwork#v0.3.0` |
+| pin | `claude plugin marketplace add mapidentity/formwork#v0.4.0` |
 | uninstall | `claude plugin uninstall formwork@formwork`, then `claude plugin marketplace remove formwork` |
 | commands | `/formwork:doctor`, `/formwork:setup`, `/formwork:trust`. While the plugin is enabled, `formwork` is also a command in the agent's shell, unless another `formwork` comes first on your `PATH` (`doctor` tells you) |
 
@@ -84,7 +84,7 @@ git clone https://github.com/mapidentity/formwork
 ln -s "$PWD/formwork/bin/formwork" ~/.local/bin/formwork
 ```
 
-Update with `git pull`, pin with `git checkout v0.3.0`, and uninstall by removing the link and
+Update with `git pull`, pin with `git checkout v0.4.0`, and uninstall by removing the link and
 the clone. For Qwen Code, Codex CLI and other hook-based harnesses, MCP, or any other harness,
 see [docs/configuration.md](docs/configuration.md#command-line).
 
@@ -167,7 +167,7 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_eval`, `clj_test`: a persistent project REPL with safe reload; tests in a fresh process | `{:tools #{:eval :test}}` | supported |
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
-| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher ([report/README.md](report/README.md)) | experimental, branch `loop-step0` only; [docs/loop-design.md](docs/loop-design.md) |
+| **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher ([report/README.md](report/README.md)) | experimental, since 0.4.0; with no reporting process nothing changes; [docs/loop-design.md](docs/loop-design.md) |
 
 ## Configuration
 

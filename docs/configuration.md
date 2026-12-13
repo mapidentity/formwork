@@ -49,7 +49,7 @@ Formwork:
   Execution safeguards: enabled (deadline, bounded printing)
   Agent tools: none
 
-Installation: formwork 0.3.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
+Installation: formwork 0.4.0 in /home/me/.pi/agent/git/github.com/mapidentity/formwork
   `formwork` on the PATH: none
 
 Status: ready
@@ -182,7 +182,7 @@ JVM for a JVM project.
 
 ## The live loop (experimental)
 
-On branch `loop-step0`, not released. When a process of the project reports through the
+Experimental, since 0.4.0. When a process of the project reports through the
 `formwork-report` library ([report/README.md](../report/README.md)), formwork tells the agent
 whether the project's own loader loaded its edit, and attaches what the developer pointed at in
 the running application to their next message. With no reporting process nothing changes. The

@@ -4,29 +4,65 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## Experimental: the live loop, Step 0 (branch `loop-step0`)
+## 0.4.0 — not released (candidate, for review)
 
-Not part of the next release, and no version is promised: it is for review
-([docs/loop-design.md](docs/loop-design.md)).
+The live loop, Step 0, experimental ([docs/loop-design.md](docs/loop-design.md)). Where no
+process of a project reports through `formwork-report`, formwork behaves as in 0.3.0, apart
+from one more hook per prompt (below).
 
-- **formwork-report** (`report/`): a library with no dependencies, for the JVM and Babashka,
-  that a project's development tools call: `load!` around their own load of a file, `batch`,
-  `watching!`, `check!`, `pointed!`, `show!`. It writes bounded EDN lines, one file per process,
-  to `~/.cache/formwork/loop/` ([docs/loop-protocol.md](docs/loop-protocol.md)); it never
-  throws into the project, starts no thread and opens no port.
+### Added
+
+- **formwork-report** (`report/`, version 0.1.0, versioned apart from formwork): a library
+  with no dependencies, for the JVM and Babashka, that a project's development tools call:
+  - `load!` around their own load of a file, and `loaded!`/`failed!` for loaders that report
+    afterwards; `batch`, `watching!`, `check!`;
+  - `pointed!` and `show!` for the developer's pointers and shared values;
+  - `sessions` lists the agent sessions working on the project.
+  It writes bounded EDN lines, one file per process, to `~/.cache/formwork/loop/`
+  ([docs/loop-protocol.md](docs/loop-protocol.md)). It never throws into the project or changes
+  what the project's code does, and starts no thread. Not on Clojars yet
+  ([report/PUBLISHING.md](report/PUBLISHING.md)).
 - **Load results next to the agent's edit.** When a process of the project watches the edited
-  file, the edit's hook waits up to 2 s for the project's report and says whether the agent's
+  file, the edit's hook waits up to 2 s for the project's report. It says whether the agent's
   text loaded or failed (with the project's error), matched by content hash, never by time.
-- **Pointers with the developer's next message**: Claude Code and Qwen Code through a new
-  `UserPromptSubmit` hook (in the plugin and the example settings), Pi through
-  `before_agent_start`. Once, to one session, at most the latest 5.
-- **Stop**: a failed load of the agent's own text, in a running process that never loaded it,
-  keeps the agent working once (`:loop {:stop :report}` or `:off` to change).
-- **Pi** passes the session id to every formwork call (`--session`).
-- `formwork doctor` lists the reporting processes; `:loop` settings and `FORMWORK_LOOP*`.
-- **For existing users:** with no reporting process, the agent reads the same and the hooks take
-  the same time (measured); the new prompt hook costs one formwork start per prompt (about
-  80 ms).
+  "Loaded" means only that: not that the change works, that removed definitions are gone, or
+  that a fresh process would load ([loop-design.md §4](docs/loop-design.md#4-states)).
+- **Pointers and shared values with the developer's next message**:
+  - Claude Code and Qwen Code receive them through a new `UserPromptSubmit` hook, Pi through
+    `before_agent_start`;
+  - each is delivered once, to one session, at most the latest 5;
+  - with several sessions on a project, the project's tool chooses (`:to`). Without a choice
+    none receives it, and the developer is told why.
+- **A registry of agent sessions** (`~/.cache/formwork/loop/sessions/`), written by the hooks.
+  It holds the harness, an optional label (`FORMWORK_SESSION_LABEL`; Pi's session name) and
+  the last activity. A new `SessionEnd` hook (Pi: `session_shutdown`) marks the end.
+- **Stop**: a failed load of the text the agent's edit tool wrote, in a running process that
+  never loaded it, keeps the agent working once (`:loop {:stop :report}` or `:off` to change).
+  A change found after a shell command is reported but never blocks: it may be the developer's.
+- `formwork doctor` lists the reporting processes and the known sessions. New settings:
+  `:loop` and `FORMWORK_LOOP*`. Hook options `--harness` and `--label`.
+- **Examples** for conj-2026 and parens-to-production, with scripted end-to-end runs
+  ([examples/loop](examples/loop/README.md)).
+
+### Changed for existing users
+
+- **One more formwork start per prompt** (the `UserPromptSubmit` hook, about 80 ms), and one at
+  session end. Where the loop has been used on the machine, the prompt, start and stop hooks also
+  note the session in the registry (about 20 ms more).
+- **Copied hook settings** (Qwen Code's example settings, a hand-made Claude Code configuration)
+  need the new `UserPromptSubmit` and `SessionEnd` entries and the `--harness` option for the
+  loop. Without them everything else works as before.
+- **Pi** passes the session id and the harness to every formwork call.
+
+### Known limitations
+
+- Experimental. Whether the loop makes agents more accurate or the developer faster is not
+  measured; [docs/loop-research-plan.md](docs/loop-research-plan.md) plans how.
+- The application and the agent's hooks must run as the same user and resolve the same state
+  directory. The loop is tested on Linux only. On Windows the library writes nothing.
+- The decisions, open questions and limits are in
+  [loop-design.md §16](docs/loop-design.md#16-decisions-and-limitations). The security and
+  reliability review is in [docs/loop-security-review.md](docs/loop-security-review.md).
 
 ## 0.3.0 — 2026-12-13
 
