@@ -37,7 +37,7 @@ runs no code in that process. Attaching to the developer's REPL stays a later st
 Step 0 is not: a loader, a watcher, a browser inspector, an editor, a debugger, a tracer, a
 database abstraction, a lifecycle manager, a server or an agent scheduler (§15).
 
-The smallest complete interaction, demonstrated in §13:
+The smallest complete interaction, demonstrated in §14:
 
 ```
 developer points at an element ──▶ project's inspector ──▶ report/pointed!
@@ -62,7 +62,7 @@ The design of nrepl-design.md §5 (2026-12-13) is kept in spirit and changed in 
 |---|---|---|
 | a report matched to the agent's edit by file and modification time | by **content hash** of the text the loader consumed (§3) | a time says when, not what. formwork's repair writes the file again after the agent's edit; the developer may save in between; a watcher may load the agent's unrepaired text before the repair. Only the content identifies the version |
 | one report file per project, in that project's state directory, rotated | **one file per running process**, in one directory per user (loop-protocol.md §1) | the process does not know which project root formwork's session uses (a monorepo root, a module). One writer per file removes locking between processes and torn lines; rotation is per writer |
-| per-session read positions in the file | **stateless reading** of at most two bounded segments per relevant runtime, with a substring filter before parsing | nothing to lose when a hook is killed mid-read; out-of-order and late reports need no bookkeeping; costs about a millisecond (§12) |
+| per-session read positions in the file | **stateless reading** of at most two bounded segments per relevant runtime, with a substring filter before parsing | nothing to lose when a hook is killed mid-read; out-of-order and late reports need no bookkeeping; costs 15–40 ms per hook where reports exist, nothing where none do (§12) |
 | `loaded!` / `failed!` called by the project | **`load!` around the project's own load call**, with `loaded!` / `failed!` kept for loaders that already have their own instrumentation | one call that keeps the loader's return value and exception, measures the hash before and after, and catches compiler warnings |
 
 Kept: formwork never loads, the developer's next message as the only delivery point for
@@ -117,10 +117,13 @@ For each of the agent's revisions and each live runtime that concerns it **[judg
 |---|---|---|
 | **loaded** | the identified revision loaded successfully | the latest attributable observation in that runtime has `:status :loaded` |
 | **failed** | loading that revision failed | the latest attributable observation in that runtime has `:status :failed` |
-| **pending** | the loader has not reported a result yet | no attributable observation; the runtime is live and watches the file |
+| **pending** | the loader has not reported a result yet | no attributable observation; the runtime is live and watches the file (a report with `:basis :unknown` leaves it pending) |
 | **superseded** | a newer revision replaced it | the file on disk no longer has this content, or a newer revision of the agent exists |
-| **unknown** | runtime state cannot be determined reliably | the runtime that loaded it ended; or the loader reported only with `:basis :unknown`; or a live runtime does not watch this file |
-| **verified** | a behavioural check passed after it loaded | a `:check/finished` with `:status :passed` in the same runtime, with `:after-seq` at or after the revision's load, and no other load of the file in between |
+| **unknown** | runtime state cannot be determined reliably | a runtime that reported on this revision has ended and no running one has; or a runtime started watching after the revision was written and has not reported it since (the application restarted) |
+| **verified** | a behavioural check passed after it loaded | the latest attributable observation in that runtime is a successful load, and a `:check/finished` with `:status :passed` in the same runtime has `:after-seq` at or after it |
+
+A live runtime that neither watches the file nor reported on it, and an ended runtime that never
+reported on the revision, say nothing about it: no claim, no wait.
 
 **What "loaded" does not mean.** It says that the project's loader evaluated this text without
 an exception. It does not say:
@@ -156,20 +159,27 @@ namespace may not.
 **What the agent reads** (each said once per file, revision and state):
 
 ```
-The project's running application (dev.watcher, pid 48213) loaded src/demo/views.clj as you left it.
+The project's running application ("dev.watcher", pid 3382021) loaded src/demo/views.clj as you
+left it.
 
-The project's running application (dev.watcher, pid 48213) failed to load src/demo/views.clj as
-you left it. Reported by the project: "Unable to resolve symbol: recipe-badg in this context"
-(demo/views.clj:4:9, compile-syntax-check).
+The project's running application ("dev.watcher", pid 3382021) failed to load
+src/demo/views.clj as you left it. Reported by the project: "No such var: ui/difficulty-label"
+(line 26, column 6, "compile-syntax-check")
 In the same reload it also failed to load src/demo/main.clj (not changed by you; it may depend
 on your change).
 
-The project's loader has not reported src/demo/views.clj yet (waited 2 s); you are told when it
-does.
+The project's loader has not reported src/demo/views.clj yet; you are told when it does.
 
-New compiler warnings while the project loaded src/demo/views.clj: "Reflection warning,
-demo/views.clj:14:3 - reference to field x can't be resolved."
+The project's running application ("dev.watcher", pid 3382021) loaded src/demo/views.clj as you
+left it.
+New compiler warnings while it loaded src/demo/views.clj: "Reflection warning, demo/views.clj:14:3
+- reference to field x can't be resolved."
 ```
+
+(Wrapped here; the agent receives each paragraph on one line, a second line only for the reload
+and the warnings. "loaded" and "failed …: No such var" are verbatim from the runs of §14; the
+reload, pending and warning texts are as the unit tests produce them. The loader's name and the
+error are the project's report, quoted.)
 
 - **Only the agent's own revisions**, and the failures in the same reload. A load of a file the
   agent did not change, outside such a reload, is the developer's business.
@@ -214,7 +224,8 @@ cut.
 - **Repeats.** The same address pointed at again before delivery (a second click) is one line,
   the latest; the earlier ones are claimed as repeated.
 - **Bounded.** At most the 5 latest pointers and values per prompt. Older waiting ones are
-  claimed as dropped and counted ("2 earlier pointers were not shown").
+  claimed as dropped and counted ("2 earlier pointers or values not shown: only the latest 5
+  are.").
 - **Only this project.** Pointers come from runtimes related to the session (§3); an address
   outside the session's repository is dropped.
 
@@ -267,8 +278,10 @@ REPL sends it there.
 | `{:loop {:stop :block}}` | `:block` | `FORMWORK_LOOP_STOP` | `:block`, `:report` or `:off` (§7) |
 
 None of these runs project code, so none needs `formwork trust`. Existing users who add no
-reporting see no change: with no runtime in the `loop` directory, every hook does one directory
-listing and nothing else (§12).
+reporting see no change in what the agent reads, and no measurable change in hook time: with no
+`loop` directory, a hook checks that it does not exist and does not load the loop's code (§12).
+The one new cost is the `UserPromptSubmit` hook itself: one more formwork start per prompt the
+developer writes, about 80 ms here, that returns nothing.
 
 ## 10. The reporting library
 
@@ -313,21 +326,138 @@ for a concrete need (a user who cannot use a git dependency). **[judgment]**
 | session id | `session_id` of every hook | `session_id` of every hook | `ctx.sessionManager.getSessionId()`, passed as `--session` |
 | revisions recorded | `PostToolUse` / `PostToolUseFailure` | the same | `tool_result` (`after-edit`, `after-command`) |
 | wait and deliver | `additionalContext` | the same | tool result content |
-| pointers | new `UserPromptSubmit` hook | new `UserPromptSubmit` hook | `before_agent_start` (user prompts only) |
-| stop | `Stop` | `Stop` | `agent_before_settle` |
+| pointers | new `UserPromptSubmit` hook | new `UserPromptSubmit` hook (also in `settings.stop-only.json`) | `before_agent_start` when `messageType` is `"user"`: a custom message, `customType` `"formwork"` |
+| stop | `Stop` | `Stop` | `agent_before_settle`, with `session_id` |
+| a tool call that changed nothing (a refused edit) | no revision recorded; never on `PostToolUseFailure` | the same | the before-text from `tool_call` decides |
+
+All three were run with this branch (§13).
 
 ## 12. Overhead
 
-Measured after the implementation: §14.
+`bb test/perf/loop_overhead.clj` **[measured]**, 2026-12-13: Babashka 1.13.231, Linux x86_64
+(container, 24 processors); medians of 9 warm runs; every hook is a new process, as Claude Code
+and Qwen Code start it. The baseline row runs the same hooks from `main` without the loop
+(`FORMWORK_BASELINE=<checkout>`).
+
+| situation | PostToolUse (an edit), ms | UserPromptSubmit, ms | Stop, ms |
+|---|---:|---:|---:|
+| without the loop (baseline checkout) | 140 | 82 | 83 |
+| this branch, no process reports (no `loop` directory) | 136 | 82 | 85 |
+| this branch, `FORMWORK_LOOP=off` | 139 | 84 | 85 |
+| 50 ended processes of another project | 164 | 97 | 100 |
+| + an ended process of this project with two full segments (512 KB) | 161 | 119 | 114 |
+| + a running watcher of this project (100 ms poll; the edit row includes the wait for its report) | 163 | 118 | 119 |
+
+Delivering one waiting pointer: 126 ms for the `UserPromptSubmit` hook.
+
+- **No reporting process: no difference** within the noise of these runs. The loop's code is
+  loaded only when the `loop` directory exists (it costs about 25 ms to load in Babashka).
+- **Reports present: 15–40 ms more per hook**, mostly reading headers and segments. The worst
+  row is a full 512 KB of shared values, all parsed for pointers.
+- **The new `UserPromptSubmit` hook** is one more formwork start per prompt the developer
+  writes: about 80 ms, whether or not anything reports. It runs while the harness prepares the
+  model request.
+- **The wait.** With a watcher polling every 100 ms, the edit hook's total stayed within 30 ms of
+  the baseline: the watcher reported while formwork ran its own checks. A slower loader makes the
+  hook wait, at most `:loop/wait-ms`.
+
+In the project's process (`formwork-report`, µs per call, median) **[measured]**:
+
+| | `load!` with an empty load | `load-file` alone | `load!` around `load-file` |
+|---|---:|---:|---:|
+| Babashka, 4 KB file | 156 | 358 | 519 |
+| Babashka, 40 KB file | 373 | 3,405 | 3,851 |
+| Babashka, 400 KB file | 2,995 | 36,681 | 39,734 |
+| JVM, 4 KB file | 270 | 2,283 | 2,388 |
+| JVM, 40 KB file | 249 | 5,157 | 3,855 |
+| JVM, 400 KB file | 723 | 24,553 | 25,280 |
+
+`pointed!` 54 µs (Babashka) / 57 µs (JVM); `show!` of a 1,000-entry map 235 / 143 µs. The cost
+of `load!` is hashing the file twice and one append; on the JVM it is within the run-to-run
+variation of the load itself (the 40 KB row is faster with `load!`: noise, not a gain).
 
 ## 13. Validation
 
-Filled in after the implementation: unit and integration tests, the demonstration, the real
-harness and model runs.
+**Automated tests** **[tested]** (all pass on this branch; `bb test`, `bb test:integration`,
+`bb test:report`, `bb test:pi`):
+
+| suite | what | size |
+|---|---|---|
+| `test/formwork/loop_test.clj` | formwork's reader and rules with the library running in the test process | 18 tests, 99 assertions |
+| `report/test/formwork/report_test.clj` | the library alone, in Babashka and on the JVM | 9 tests, 35 assertions, each |
+| `test/formwork/loop_integration_test.clj` | a stand-in watcher process (`test/loop/watcher.clj`, using the library) and the real launcher's hooks | 4 tests, 32 assertions |
+| `test/pi/extension_test.mjs`, scenario `live-loop` | the Pi extension through Pi's extension API, with the stand-in watcher | 1 scenario |
+| everything that existed before | unchanged, passing: what existing users get | `bb test` 49 tests / 366 assertions in all; `bb test:integration` 50 / 253 |
+
+The brief's list, and where each is tested: EDN serialization, unknown versions, partial,
+malformed and oversized lines, duplicate ids (`unknown-versions-malformed-partial-and-duplicate-lines`);
+concurrent writers (8 threads × 100 events, `concurrent-producers-in-one-process`); rotation
+(`rotation-keeps-two-segments`, `segments-rotate`); content correlation and other writers' text
+(`loads-are-matched-by-content`); repair after the loader saw the agent's text
+(`repair-after-the-loader-saw-the-agents-text`, and through the hooks); rapid edits, stale and
+out-of-order reports (`rapid-edits-and-out-of-order-reports`); unknown basis
+(`unknown-basis-is-never-attributed`); restarts and ended runtimes (`restarts-and-ended-runtimes`,
+`an-ended-runtime-that-never-reported`); pending and superseded (several); batches and checks
+(`batches-and-checks`); nested projects and cross-project isolation (`roots-nested-and-unrelated`);
+several sessions (`pointers-are-delivered-once-to-one-session`, the integration tests' `s1`/`s2`);
+missing infrastructure (`nothing-without-a-runtime`, `nothing-changes-without-a-reporting-process`);
+reporting failures and exception semantics (`the-library-keeps-the-projects-results`,
+`a-reporting-failure-is-swallowed`, `load-keeps-value-and-exception`); oversized and infinite values
+(`values-are-bounded-and-shown-as-data`, `values-are-printed-with-limits`); malicious reports
+(`fabricated-and-hostile-reports`); pointer delivery; completion checks (`stopping`); a refused
+edit (integration); the switch (`the-loop-can-be-switched-off`).
+
+**Real harnesses** **[tested]**, 2026-12-13, all on one Linux x86_64 container, as an unprivileged
+user with no other configuration, this branch exported to a package directory:
+
+| harness | version | how formwork was installed |
+|---|---|---|
+| Claude Code | 2.1.346, headless (`-p`, `--permission-mode acceptEdits`) | the plugin, from a local marketplace |
+| Pi | 1.9.1 (`--mode json --approve --offline`) | the package, in `settings.json` |
+| Qwen Code | 0.29.9 (`--yolo --output-format stream-json`) | `adapters/qwen-code/settings.stop-only.json`, user level |
+
+Node 22.24.0; Java 25.0.5.1 (Temurin), Clojure CLI 1.12.8.1686 for the application. The
+application was conj-2026 at 78d75fc with [the local patch](../examples/loop/README.md), started
+with `clojure -M:dev`; the developer's Shift+click was sent by `examples/loop/point.mjs` (what the
+patched inspector sends; no browser was driven).
+
+Two kinds of model:
+- **A real model:** unsloth/Qwen4-35B-A3B-GGUF (UD-Q3_K_XL), served locally, reached by all three
+  harnesses through the same local endpoint. One run per task; no repetitions.
+- **A scripted model:** a stub OpenAI-compatible server that plays a fixed sequence of tool calls
+  (read, a breaking edit, an attempt to stop, the fix, stop), in Pi and Qwen Code. This tests the
+  harness integration deterministically; it says nothing about models.
 
 ## 14. Results
 
-Filled in after the implementation.
+What happened, run by run **[tested]** (n = 1 each; logs kept outside the repository):
+
+| # | harness, model | developer pointed at, then wrote | what the agent received and did |
+|---|---|---|---|
+| 1 | Claude Code, real | the NEW badge; "Make this badge say NEW! with an exclamation mark, and give it the tooltip …" | the pointer, with the enclosing `(defn recipe-card …)` and line 19, came with the prompt; the agent read the file and edited line 19; the edit's hook said `loaded src/demo/views.clj as you left it` (after 3 turns, 4.5 s). The page showed the change |
+| 2 | Claude Code, real | the stars' call site; "after the stars, also show the rating as a number … a new helper in the UI kit" | edits to `ui/views.clj`, then `views.clj`: both reported loaded. The agent then tried to verify with a fresh `clojure -M` process, which the permission mode refused |
+| 3 | Claude Code, real | the new helper's call site; "Rename this function to level-badge everywhere" | definition first, then the call: both reported loaded. Between the two edits the running JVM still had the old var, so the dependent reloaded; a fresh process would have failed there. Exactly the "loaded is not correct" case of §4, reported truthfully |
+| 4 | Pi, real | the logo; "Make this say Recipe Box instead of Recipe Book." | the pointer arrived as a `formwork` custom message; the agent changed the logo and, unasked, the page title and a static error page; the Clojure edit was reported loaded |
+| 5 | Qwen Code, real | the heading; "Make this heading say: …" | the agent read the lines around the pointer (its stream does not show hook output; the claim file names its session) and edited the heading; reported loaded |
+| 6 | Qwen Code, scripted | — | first run: the edit was refused by the harness, and formwork still said `loaded … as you left it` about text the agent had not written (fixed, below). After the fix: the breaking edit's result carried clj-kondo's finding and the project's `failed to load … "No such var: ui/difficulty-label" (line 26, column 6, …)`; the attempt to stop was sent back once with that text; the fix was reported loaded; the second stop ended the session |
+| 7 | Pi, scripted | — | the same as run 6 after the fix; the Stop counterpart's message began `formwork:` |
+
+Every pointer was claimed by exactly one session (claim files: runs 1, 2, 4, 5 each by their own
+session id).
+
+**Defects found and fixed on this branch:**
+- Run 1: an earlier test click on the same element, not yet expired, arrived as a second
+  identical line. Repeats are now collapsed (`2c247f5`).
+- Run 6: a tool call that changed nothing produced a revision from the text on disk. Revisions
+  are now recorded only for a real change, and never on `PostToolUseFailure` (`2df68ad`).
+- Review of the code against §4: an ended runtime that never reported was "pending", so hooks
+  waited for a report that could not come (`1e2cc7a`).
+
+**What these runs do not show.** Whether loader feedback or pointing makes agents more accurate,
+faster or cheaper: five real runs of easy tasks, without a control, measure nothing of the kind.
+Runs 2 and 4 show agents doing more than the pointer asked (their own verification, extra
+places to change); runs 3 and 6 show the feedback being true and incomplete, as designed. The
+questions are for the experiments of [loop-research-plan.md](loop-research-plan.md).
 
 ## 15. Not in scope
 
@@ -338,4 +468,35 @@ formwork carries it to the agent.
 
 ## 16. Open decisions and limitations
 
-Listed after the implementation.
+**For review before anything is built** (each expands scope or touches the developer's runtime):
+1. **Targeting a session from the project's side.** `:to {:session id}` works, but the project
+   cannot know the ids. Letting formwork publish its live sessions (a file per session: id,
+   harness, root) would let an inspector offer "send to …". Not built: it adds a registry the
+   project reads, and decides how sessions are named to the developer.
+2. **The prompt hook's start cost** (§12, about 80 ms per prompt, for every user). The launcher
+   could skip Babashka when no `loop` directory exists, but it would have to repeat formwork's
+   state-directory rule in shell, where `$HOME` and Java's `user.home` can differ, and a mistake
+   there silently loses pointers. Left as is.
+3. **Releasing.** The branch is not merged; `formwork-report` is not on Clojars; no version is
+   promised. 0.3.0 stays separate.
+
+**Limitations of Step 0:**
+- **Same user, same state directory.** The application and the agent's hooks must resolve the
+  same directory (`FORMWORK_STATE_DIR`, `XDG_CACHE_HOME`, or the home directory). If they do not,
+  nothing is reported and nothing says why, except `formwork doctor` listing no process.
+- **Linux and macOS only.** The library refuses to write without POSIX permissions, so on
+  Windows every call should be a no-op, counted as dropped by `(report/status)` **[read]**;
+  neither Windows nor macOS was tested.
+- **The `:bracketed` ABA case** (§3) and **loaders that cannot say which text they read**
+  (tools.namespace's `refresh`; `:basis :unknown`): never attributed, so never reported.
+- **Loaded is not running** (§4), as run 3 shows. formwork does not detect captured functions,
+  stale vars or components that need a restart.
+- **Each reporting process leaves a runtime**, also a one-off `bb -e` that only points: ended
+  ones are read until their files are deleted after seven days (50 of them cost about 15 ms per
+  hook, §12).
+- **The wait is a budget.** A load slower than `:loop/wait-ms` is reported at a later hook.
+- **Harness details.** Qwen Code HTML-escapes hook text in tool results (`<` as `&lt;`,
+  adapters/qwen-code/README.md); its stream does not show hook output. Interactive sessions of
+  all three harnesses, resumed sessions and sub-agents are untested.
+- **Shared values go to the model provider**, as everything the agent reads does.
+
