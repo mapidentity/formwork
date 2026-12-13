@@ -194,8 +194,16 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 - `:loop {:stop :report}` (`FORMWORK_LOOP_STOP`): at Stop, tell the agent about a failed load of
   its own text instead of keeping it working; `:off` says nothing then.
 - None of these runs project code, so none needs `formwork trust`.
-- `formwork doctor` lists the reporting processes of the project and their last load.
+- `formwork doctor` lists the reporting processes of the project, their last load, and the
+  agent sessions formwork knows of there.
 - `FORMWORK_REPORT=off` in the application's environment switches the library off.
+- **Several agent sessions.** The hooks note each session in a registry the project's tools can
+  read (`report/sessions`), so a tool can let the developer choose where a pointer goes. A
+  pointer without a chosen session goes to a session only when it is the only one; otherwise
+  to none, and the developer is told. Name a session for those tools with
+  `FORMWORK_SESSION_LABEL=…` in the environment you start the harness in (Pi: `pi --name`). The
+  example settings pass `--harness` and add a `SessionEnd` hook; settings copied before need
+  both for the registry to name the harness and to know when a session ended.
 
 ## Environment variables
 
@@ -212,6 +220,7 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 | `FORMWORK_LOOP` | `off`: do not read the project's reports (experimental) |
 | `FORMWORK_LOOP_WAIT_MS` | the wait after an edit for the project's load report, 0–10000 |
 | `FORMWORK_LOOP_STOP` | `block`, `report`, `off` |
+| `FORMWORK_SESSION_LABEL` | the live loop: a name for this agent session, shown to the project's tools |
 | `FORMWORK_BIN` | Pi only: the launcher the extension runs instead of its own |
 
 ## Command line
@@ -234,7 +243,8 @@ formwork outline PATH               forms of a file / namespaces of a directory
 formwork replace-form FILE NAME     new code on stdin
 formwork insert-form FILE [--before NAME | --after NAME]
 formwork guard on | off | status    JVM: the guard for every test run of this user
-formwork hook                       Claude-Code-style hook adapter
+formwork hook                       Claude-Code-style hook adapter (--harness NAME, --label TEXT:
+                                    how the live loop's session registry names the session)
 formwork mcp                        MCP server (stdio, experimental)
 ```
 

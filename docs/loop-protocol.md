@@ -18,6 +18,7 @@ One directory per user, shared by all of that user's projects:
   <runtime>.runtime.edn      one per running process: who it is (§2)
   <runtime>.<n>.events       its events, one EDN map per line, append-only (§3); n = 0, 1, 2…
   claims/<event-id>          formwork's delivery records for pointers and values (§6)
+  sessions/<session>.edn     the agent sessions formwork's hooks know of (§8)
 ```
 
 `<base>` is formwork's state directory, by the rule of `formwork.state`:
@@ -235,3 +236,31 @@ The protocol keeps five things apart. formwork never presents one as another.
   outside the agent session's repository, is dropped. So is an address that points there.
 - Strings from reports reach the agent quoted (printed as EDN strings), bounded and labelled as
   reported by the project. See loop-design.md §8.
+
+## 8. The session registry
+
+Written by formwork's hooks, read by formwork and by the library's `sessions`, so that a
+project's own tool can show the developer which agent sessions work on the project and address
+one. One file per session, `sessions/<id>.edn` (the id itself when it is made of letters,
+digits, `.`, `_` and `-`, at most 64 characters; else the first 16 hex digits of its SHA-1),
+holding one EDN map, replaced atomically (temporary file and rename, mode 0600):
+
+```clojure
+{:v 1
+ :session    "0b7c…"            ; the harness's session id
+ :harness    "claude-code"      ; "qwen-code", "pi", or absent when unknown
+ :label      "the refactoring"  ; optional: FORMWORK_SESSION_LABEL, or Pi's session name
+ :root       "/home/me/app"     ; the session's project, or monorepo root (canonical)
+ :started-at 1765630000000      ; epoch milliseconds
+ :active-at  1765630900000      ; its last session start, message or stop
+ :ended-at   1765631000000}     ; present once the harness said the session ended
+```
+
+- **Written** at session start, at each message of the developer and at each stop of the agent,
+  and only where a process of the project reports (a runtime related to the session's root,
+  §2). Ended: Claude Code's and Qwen Code's `SessionEnd`, Pi's `session_shutdown` (not for a
+  reload). A session that is resumed is active again.
+- **Read** like the rest: a file that is not private, is a link, is larger than 16 KB, or is not
+  a map of version 1 with `:session`, `:root` and `:active-at` is ignored.
+- **Retention.** formwork deletes an entry two hours after its session ended (longer than any
+  pointer lives), or after a day without activity.

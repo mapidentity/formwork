@@ -229,10 +229,42 @@ cut.
 - **Only this project.** Pointers come from runtimes related to the session (§3); an address
   outside the session's repository is dropped.
 
-**Several agents.** An untargeted pointer goes to the session the developer writes to next. A
-pointer with `:to {:session id}` goes only to that session and expires otherwise: it is never
-delivered to another agent, silently or not. Step 0 implements the field and the rule; it does
-not yet tell the project which sessions exist (§16).
+**Several agents: which session a pointer is for.** formwork provides the addressing and the
+delivery; the project's own tool owns the choice it shows the developer.
+- **The registry.** formwork's hooks note each session that works on a project with a reporting
+  process: id, harness, root, an optional label, start, last activity and end
+  (loop-protocol.md §8). The library's `sessions` lists them for the project's process.
+- **Targeted.** A pointer or value with `:to {:session id}` goes to that session only, or
+  expires. It is never delivered to another agent.
+- **Untargeted** (no `:to`): delivered to a session only when no other session may have been
+  meant. The candidates are the registered sessions working in a directory related to the
+  reporting process's root (the same, or one inside the other), that had not ended when the
+  pointer was made, and that were active within the two hours before it, or since. A session
+  that ends after the pointer still counts, so a pointer made while two sessions were open is
+  never delivered to the one that remains.
+- **Held.** With another candidate, the pointer goes to no agent. It is not claimed, and the
+  developer is told once in each candidate session, on the developer's side of the harness
+  (Claude Code and Qwen Code: the hook's `systemMessage`; Pi: a notification), never in the
+  model's context: "1 pointer or value from the project's tools went to no agent: besides this
+  one, pi "tests" (3f2a…, active 40 s ago) also works on this project. Point again from a tool
+  that names the session (formwork-report: `sessions`, then `:to`), or end the sessions you no
+  longer use." The held pointer expires as any other.
+- **No agent yet.** A pointer made while no session is open waits (until it expires) for the
+  first session to send a message; if a second one has arrived by then, it is held.
+- **Abandoned sessions.** A session with no message or stop for two hours is not a candidate:
+  a harness killed without `SessionEnd` does not hold the developer's pointers back. A session
+  idle that long that comes back is a candidate again from its next message. Entries are deleted
+  two hours after the session ended, or after a day without activity.
+- **Concurrent consumption.** Delivery is decided by the claim file: whichever prompt hook
+  creates it first (create-new, atomic) delivers; every other one skips the pointer. Tested with
+  eight concurrent prompts of one session and twenty pointers: each claimed exactly once.
+- **Failure semantics: at most once.** The claim is written before the hook returns its text.
+  If the harness then loses the hook's output (it crashes, or drops output past its timeout),
+  that pointer is lost, not delivered twice. If the claim cannot be written (an unwritable
+  directory), the pointer is not delivered. Exactly once holds when the harness delivers what the
+  hook returned. A registry write that fails leaves the session unknown to the project's tools
+  and to the candidate rule, so a pointer may then reach the one session that is registered;
+  `formwork doctor` lists the sessions it knows.
 
 ## 7. Completion checks and causality
 

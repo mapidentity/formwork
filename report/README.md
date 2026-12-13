@@ -132,8 +132,28 @@ data only.
 
 ### Several agents
 
-A pointer goes to the agent session you write to next, once. To address one session:
-`{:to {:session "<its id>"}}`; it is then delivered to that session only, or expires.
+```clojure
+(report/sessions)
+;; => [{:session "3f2a…" :harness "pi" :label "tests" :root "/home/me/app"
+;;      :started-at 1765630000000 :active-at 1765630900000}
+;;     {:session "0b7c…" :harness "claude-code" :root "/home/me/app" …}]
+
+(report/pointed! address {:via "inspector" :to {:session "3f2a…"}})
+```
+
+`sessions` lists the agent sessions working on this project, as formwork's hooks note them,
+the most recently active first: at each session's start, message and stop, and until it ends
+or has been silent for two hours. A session gets a `:label` from `FORMWORK_SESSION_LABEL` in
+the environment its harness was started with, or from Pi's session name (`pi --name`).
+
+- With **one session**, a pointer without `:to` goes to it, with your next message to it.
+- With **more than one**, a pointer without `:to` goes to none: formwork tells you so in each of
+  them, and the pointer expires. Let the developer choose in your tool (a menu of
+  `:harness`, `:label` and `:active-at`) and pass `:to`.
+- With **none**, it waits for the first session that gets a message, until it expires.
+
+A pointer is delivered at most once: if the harness loses what formwork attached, it is gone,
+never doubled. The rules: [loop-design.md §6](../docs/loop-design.md#6-pointing).
 
 ## Checks
 
