@@ -14,7 +14,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str])
   (:import [java.nio.charset StandardCharsets]
-           [java.nio.file Files LinkOption OpenOption Path StandardCopyOption StandardOpenOption]
+           [java.nio.file Files LinkOption OpenOption StandardCopyOption StandardOpenOption]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]))
 
 (def version "0.1.0")
@@ -42,8 +42,6 @@
 (defn- off? []
   (or (= "off" (some-> (System/getProperty "formwork.report") str/trim str/lower-case))
       (= "off" (some-> (env "FORMWORK_REPORT") str/trim str/lower-case))))
-
-(defn- path-of ^Path [f] (.toPath (io/file f)))
 
 (defn- posix? []
   (contains? (.supportedFileAttributeViews (java.nio.file.FileSystems/getDefault)) "posix"))

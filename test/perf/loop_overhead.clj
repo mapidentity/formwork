@@ -6,10 +6,11 @@
 ;;
 ;; Hooks: the median of 9 warm runs (after 2 discarded) on a small Babashka project. The JVM rows
 ;; of the library need the Clojure CLI on the PATH.
-(require '[babashka.fs :as fs]
-         '[babashka.process :as p]
-         '[cheshire.core :as json]
-         '[clojure.string :as str])
+(ns loop-overhead
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [cheshire.core :as json]
+            [clojure.string :as str]))
 
 (def launcher (str (fs/absolutize "bin/formwork")))
 ;; FORMWORK_BASELINE=<a checkout without the loop>: one more row, that checkout's launcher

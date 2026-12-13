@@ -17,7 +17,7 @@
             [formwork.files :as files]
             [formwork.forms :as forms]
             [formwork.state :as state])
-  (:import [java.nio.file Files LinkOption]
+  (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute PosixFilePermissions]))
 
 (def protocol-version 1)

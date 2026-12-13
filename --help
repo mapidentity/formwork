@@ -1,0 +1,32 @@
+# The live loop's overhead
+
+Babashka babashka v1.13.231, Linux amd64, 24 processors; medians of 9 warm runs, ms.
+
+## Hooks (each a new process)
+
+| Situation | PostToolUse (an edit) | UserPromptSubmit | Stop |
+| --- | ---: | ---: | ---: |
+| no process reports (no loop directory) | 142 | 85 | 85 |
+| loop switched off (`FORMWORK_LOOP=off`) | 129 | 83 | 84 |
+| 50 ended processes of another project | 154 | 96 | 98 |
+| + an ended process of this project, 2 full segments (512 KB) | 157 | 122 | 119 |
+| + a running watcher of this project (100 ms poll; the edit row waits for its report) | 166 | 119 | 120 |
+
+Delivering one pointer (UserPromptSubmit with a pointer waiting): 124 ms
+
+## formwork-report in the project's process (µs per call, median)
+
+|  | `load!` reporting only (`(constantly nil)`) | `load-file` alone | `load!` around `load-file` |
+| --- | ---: | ---: | ---: |
+**Babashka**
+| 4 KB file | 156 | 359 | 522 |
+| 40 KB file | 382 | 3396 | 3822 |
+| 400 KB file | 2964 | 36623 | 39657 |
+| `pointed!` | 51 | | |
+| `show!` of a 1,000-entry map | 237 | | |
+**JVM** (Clojure CLI)
+| 4 KB file | 307 | 2584 | 2213 |
+| 40 KB file | 218 | 5006 | 4312 |
+| 400 KB file | 722 | 24462 | 25065 |
+| `pointed!` | 57 | | |
+| `show!` of a 1,000-entry map | 177 | | |

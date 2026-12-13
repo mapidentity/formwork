@@ -118,7 +118,7 @@
 (deftest nothing-changes-without-a-reporting-process
   (let [dir (project! "app" bb-project)]
     (hook dir {:hook_event_name "SessionStart" :session_id "s1"})
-    (let [{:keys [context ms]} (edit! dir "s1" "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")]
+    (let [{:keys [context]} (edit! dir "s1" "(ns demo.core)\n\n(defn add [a b]\n  (+ a b)\n")]
       (is (str/includes? (str context) "added `)`") "the checks as before")
       (is (not (str/includes? (str context) "project's"))))
     (is (= "" (:out (hook dir {:hook_event_name "UserPromptSubmit" :session_id "s1" :prompt "hi"}))))
