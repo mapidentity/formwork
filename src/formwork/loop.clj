@@ -542,6 +542,14 @@
                                        (not (claimed? (:id e))))]
                         [h e])
                       (sort-by (comp :at second)))
+          ;; the same place pointed at again (a second click): one line, the latest
+          repeats (->> shares
+                       (filter (fn [[_ e]] (= :pointer/created (:type e))))
+                       (group-by (fn [[_ e]] [(:address e) (:via e)]))
+                       vals
+                       (mapcat butlast))
+          _ (doseq [[_ e] repeats] (claim! (:id e) sid :repeated))
+          shares (remove (set repeats) shares)
           shown (take-last max-shares shares)
           dropped (remove (set shown) shares)
           n-dropped (count (filter (fn [[_ e]] (claim! (:id e) sid :dropped)) dropped))

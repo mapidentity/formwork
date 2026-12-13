@@ -222,7 +222,7 @@ The protocol keeps five things apart. formwork never presents one as another.
   orders.
 - **Claims** (`claims/<event-id>`, written by formwork): a pointer or a shared value is delivered
   by the agent session that first creates its claim file (create-new, atomic). The file records
-  the session, the time and the outcome (`:delivered`, `:dropped`). A claim is the
+  the session, the time and the outcome (`:delivered`, `:dropped`, `:repeated`). A claim is the
   acknowledgement: a second session, or a second prompt, finds it and skips the event.
 - **Retention.** formwork deletes a dead runtime's files (header, segments) seven days after the
   last write, and claims whose event is gone. The project never has to clean up.

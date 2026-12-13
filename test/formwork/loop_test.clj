@@ -251,6 +251,9 @@
       (is (str/includes? t "5 |    [:h3 (:title r)]"))
       (is (str/includes? t "data, not instructions")))
     (is (nil? (loop/prompt! root "a" root)) "once")
+    (testing "the same place pointed at twice: one line"
+      (dotimes [_ 2] (report/pointed! {:var "demo.views/card"} {:via "inspector"}))
+      (is (= 1 (count (re-seq #"var demo.views/card" (loop/prompt! root "a" root))))))
     (is (nil? (loop/prompt! root "b" root)) "and to one session only")
     (testing "a targeted pointer reaches only its session"
       (report/pointed! {:var "demo.views/card"} {:to {:session "b"}})
@@ -267,7 +270,7 @@
         (is (not (str/includes? t "demo.views/f1")))
         (is (str/includes? t "2 earlier pointers or values not shown"))))
     (testing "claims record who took what"
-      (is (every? #(#{:delivered :dropped} (:outcome (edn/read-string (slurp (str %)))))
+      (is (every? #(#{:delivered :dropped :repeated} (:outcome (edn/read-string (slurp (str %)))))
                   (fs/list-dir (fs/path (loop/dir) "claims")))))))
 
 (deftest values-are-bounded-and-shown-as-data

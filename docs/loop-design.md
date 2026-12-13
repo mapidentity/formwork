@@ -211,6 +211,8 @@ cut.
   and whether the pointer was delivered or dropped.
 - **Expiry.** Not delivered after `:expires-at` (default 10 minutes after it was made; at most 1
   hour, whatever the producer says).
+- **Repeats.** The same address pointed at again before delivery (a second click) is one line,
+  the latest; the earlier ones are claimed as repeated.
 - **Bounded.** At most the 5 latest pointers and values per prompt. Older waiting ones are
   claimed as dropped and counted ("2 earlier pointers were not shown").
 - **Only this project.** Pointers come from runtimes related to the session (§3); an address
