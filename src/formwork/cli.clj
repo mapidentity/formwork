@@ -68,6 +68,14 @@ Running code (with the project's runtime: see `formwork doctor`)
                                                     argument or on stdin); changed files are reloaded first
   formwork test [all | NAMESPACE | NS/VAR]         run tests in a fresh process, condensed report
   formwork repl-stop                               stop the project's REPL
+
+Attached evaluation (experimental, off by default; Linux and macOS; docs/attach.md)
+  formwork attach [--to RUNTIME] [--hours N]       in a terminal: let agents evaluate in the project's
+                                                    running process (one that reports and serves nREPL);
+                                                    shows it, asks which agent sessions to admit, asks to confirm
+  formwork attach --admit | --ack | --status | --off
+                                                    admit more sessions; acknowledge an evaluation that may
+                                                    still run; show the grants; revoke them
   formwork guard on | off | status                 JVM projects: the guard for every test run of this user,
                                                     however it is started (`clojure -M:test` in a shell, an
                                                     editor, CI): short failure reports, and hanging tests are
@@ -192,15 +200,33 @@ Common options: --project DIR (default: nearest project root above the current d
       ((loop-fn 'after-change!) root (:session opts) changes (loop-settings root opts))
       ((loop-fn 'later!) root (:session opts)))))
 
+(defn- attached-eval-on?
+  "Did the user switch attached evaluation on: their own configuration or FORMWORK_TOOLS? Never
+   the repository's configuration, and never a caller's --tools."
+  [root opts]
+  (contains? (config/value (:config (project/context root (dissoc opts :tools))) :tools) :attached-eval))
+
 (defn- register-session!
   "Notes in the session registry that the session is active (formwork.loop/register!): wherever
    the loop has been used and is enabled, also before the project's application starts, so that
-   a session opened first still counts when a pointer arrives."
+   a session opened first still counts when a pointer arrives. Attached evaluation needs the
+   registry too: so also where it is switched on, or a process was attached (the grant store
+   exists), with the live loop off or never used."
   [opts]
-  (when (and (:session opts) (loop-present?) (:enabled (loop-settings (loop-root opts) opts)))
-    ((loop-fn 'register!) (:session opts) (loop-root opts)
-                          {:harness (:harness opts)
-                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))})))
+  (when (:session opts)
+    (let [root (loop-root opts)
+          loop? (and (loop-present?) (:enabled (loop-settings root opts)))
+          attach? (and (not loop?)
+                       (or (fs/exists? (fs/path (config/attach-dir) "attach.edn"))
+                           (config/attached-eval-wanted?)))]
+      (when (or loop? attach?)
+        ((loop-fn 'register!) (:session opts) root
+                              {:harness (:harness opts)
+                               :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))
+                               :procs ((loop-fn 'ancestry))
+                               :started? (::session-start opts)
+                               :key-hash (:key-hash opts)
+                               :create? attach?})))))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -422,6 +448,32 @@ Common options: --project DIR (default: nearest project root above the current d
                                                   " definitions made in it are lost."))})
               :else {:status (if (or (some :error (:results resp)) (seq (get-in resp [:refresh :errors]))) :failed :ok)
                      :text (text (repl/format-eval resp nil))})))))))
+
+(defn attach-cmd
+  "`formwork attach`: grants agents evaluation in the project's running process (formwork.attach)."
+  [_ opts]
+  (let [root (loop-root opts)
+        opts (cond-> opts (:to opts) (assoc :runtime (:to opts)) (not (:to opts)) (dissoc :runtime))
+        f (cond (:off opts) 'revoke! (:admit opts) 'admit-more! (:ack opts) 'acknowledge! (:status opts) nil :else 'attach!)]
+    (if f
+      ((requiring-resolve (symbol "formwork.attach" (name f))) root opts)
+      {:status :ok :text (str/join "\n" ((requiring-resolve 'formwork.attach/status-lines) root))})))
+
+(defn attached-eval
+  "`formwork attached-eval`: evaluates in the attached process for formwork's Pi extension, which
+   sends {\"code\": …, \"key\": …} on stdin: the key is its process's secret, whose hash it
+   registered with the session (formwork.attach/identify-session). Agents use the
+   clj_attached_eval tool."
+  [_ opts]
+  (let [{:keys [code key]} (try (json/parse-string (slurp *in*) true) (catch Exception _ nil))
+        root (loop-root opts)]
+    (if-not (attached-eval-on? root opts)
+      {:status :failed :outcome :refused
+       :text "Not evaluated: attached evaluation is not switched on (`:attached-eval` in your own configuration or FORMWORK_TOOLS; docs/attach.md)."}
+      (let [who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :key key})]
+        ((requiring-resolve 'formwork.attached/run) root code who
+         {:ns (:ns opts) :runtime (:to opts) :timeout (:timeout opts)
+          :admit-confirmed (:admit-confirmed opts) :confirm-check (:confirm-check opts)})))))
 
 (defn run-tests [[target] opts]
   (let [root (project-root opts)
@@ -702,6 +754,12 @@ Common options: --project DIR (default: nearest project root above the current d
                                  "disabled")
                " (" (src :loop/enabled) ")")]
          ((loop-fn 'doctor-lines) root)
+         ;; files and the operating system's tables only: doctor connects to nothing
+         ;; formwork.attach is loaded only where attached evaluation is used (the same file as
+         ;; formwork.attach/grants-file, without loading it)
+         (when (or (contains? (config/value config :tools) :attached-eval)
+                   (fs/exists? (fs/path (config/attach-dir) "attach.edn")))
+           ((requiring-resolve 'formwork.attach/status-lines) root))
          (when (seq (config/ambiguities inventory))
            (concat ["" "Decided by rule:"] (map #(str "  " %) (config/ambiguities inventory))))
          (when (seq (:docs inventory))
@@ -1012,7 +1070,7 @@ Common options: --project DIR (default: nearest project root above the current d
       (case event-name
         "SessionStart" (do (project/snapshot! root)
                            (when (loop-present?) ((loop-fn 'cleanup!) (loop-root opts)))
-                           (register-session! opts)
+                           (register-session! (assoc opts ::session-start true))
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
@@ -1076,6 +1134,8 @@ Common options: --project DIR (default: nearest project root above the current d
    "replace-form" [replace-form #{}]
    "insert-form" [insert-form #{}]
    "eval" [eval-code #{}]
+   "attach" [attach-cmd #{"--off" "--status" "--admit" "--ack"}]
+   "attached-eval" [attached-eval #{"--confirm-check"}]
    "test" [run-tests #{}]
    "verify" [verify-cmd #{"--force" "--seen"}]
    "repl-stop" [repl-stop #{}]

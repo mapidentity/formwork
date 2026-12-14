@@ -42,6 +42,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,20 @@ const sessionOf = (ctx: SessionCtx): string[] => {
 };
 // How the live loop's session registry names this session to the project's tools: the harness,
 // and the session's name when it has one (`pi --name`).
+// This Pi process's secret for attached evaluation (clj_attached_eval). formwork registers its
+// hash with the session when the session starts, and `formwork attached-eval` serves only calls
+// that carry the secret and come from this process. Session ids are no secret, so without it a
+// command the agent runs could simply name an admitted session. It is a safeguard of formwork's
+// own interface, not a barrier: a process of the same user can still get around formwork
+// (docs/attach.md, "Security limits"). Kept on globalThis, so that /reload, which loads this
+// file again in the same process, keeps it.
+const KEY_SLOT = Symbol.for("formwork.attached-eval.key");
+const processKey = (): string => {
+	const g = globalThis as unknown as Record<symbol, string | undefined>;
+	return (g[KEY_SLOT] ??= randomBytes(32).toString("hex"));
+};
+const KEY_HASH = createHash("sha256").update(processKey()).digest("hex");
+
 const registryArgs = (ctx: SessionCtx): string[] => {
 	let name: string | undefined;
 	try {
@@ -154,7 +169,7 @@ const registryArgs = (ctx: SessionCtx): string[] => {
 	} catch {
 		name = undefined;
 	}
-	return ["--harness", "pi", ...(name ? ["--label", name] : [])];
+	return ["--harness", "pi", "--key-hash", KEY_HASH, ...(name ? ["--label", name] : [])];
 };
 // The hook event's session_id field, when Pi gives the session an id.
 const sessionField = (ctx: SessionCtx): { session_id?: string } => {
@@ -446,6 +461,75 @@ export default function (pi: ExtensionAPI) {
 				const args = ["eval", "--timeout", String(seconds), ...(params.ns ? ["--ns", params.ns] : [])];
 				const r = await formwork(args, ctx.cwd, { input: params.code, timeoutMs: (seconds + 120) * 1000, signal });
 				return { content: text(r.out || "(no output)"), details: { exit: r.code }, isError: r.code !== 0 };
+			},
+		});
+	}
+
+	// Attached evaluation (experimental, docs/attach.md): only from the user's own settings
+	// (FORMWORK_TOOLS or ~/.config/formwork/config.edn), never from a repository's .formwork.edn.
+	// formwork decides; this asks Pi's user once per session when the developer has not admitted
+	// the session in the terminal, and refuses without a dialog (print and RPC modes).
+	if (TOOLS.has("attached-eval")) {
+		const ADMIT = "Yes, allow this Pi session";
+		// sessions whose user answered No: not asked again (until the developer admits the session
+		// in a terminal, after which formwork no longer asks for a dialog)
+		const declined = new Set<string>();
+		pi.registerTool({
+			name: "clj_attached_eval",
+			label: "clj attached eval",
+			description:
+				"Optional. Evaluates Clojure code in the developer's own running process (their application, with its live state), through its nREPL, only as far as the developer authorized it: they attach the process in a terminal (`formwork attach`), and admit this session there or in Pi's dialog. Without that it says so; there is nothing to work around. Use it to look at the running application: what a function returns with the live data, what an atom or component holds, why a value differs from what the source suggests. It is not read-only: what your code does happens in the developer's process. Definitions go into your own scratch namespace. The code must read as Clojure: malformed code is refused, not repaired. It never loads code: edit the files, and the project's own loader loads them and reports. Do not start, stop or reset the application. Results are observations of one process at one moment, not verification. Not clj_eval: clj_eval runs in a separate REPL that formwork starts.",
+			promptSnippet: "Evaluate Clojure code in the developer's attached, running application",
+			parameters: Type.Object({
+				code: Type.String({ description: "Clojure code: one or more forms, evaluated one at a time" }),
+				ns: Type.Optional(Type.String({ description: "A loaded namespace of the application to evaluate in (optional; default: your scratch namespace)" })),
+				runtime: Type.Optional(Type.String({ description: "The runtime id, when several processes are attached (optional)" })),
+				timeout: Type.Optional(Type.Integer({ description: "Timeout in seconds (optional, default 30, at most 600)" })),
+			}),
+			async execute(_id, params, signal, _onUpdate, ctx) {
+				const session = sessionOf(ctx as SessionCtx);
+				if (session.length === 0) {
+					return { content: text("Not evaluated: Pi did not give this session an id, so formwork cannot tell whether it is admitted."), details: {}, isError: true };
+				}
+				const seconds = Math.min(Math.max(params.timeout ?? 30, 1), 600);
+				const args = ["attached-eval", ...session, "--timeout", String(seconds), "--json",
+					...(params.ns ? ["--ns", params.ns] : []), ...(params.runtime ? ["--to", params.runtime] : [])];
+				const run = async (extra: string[]) => {
+					const r = await formwork([...args, ...extra], ctx.cwd, {
+						input: JSON.stringify({ code: params.code, key: processKey() }),
+						timeoutMs: (seconds + 40) * 1000,
+						signal,
+						json: true,
+					});
+					try {
+						return JSON.parse(r.out) as { status?: string; text?: string; confirm?: { grant: string; title: string; message: string } };
+					} catch {
+						return { status: "error", text: r.out || "formwork gave no answer" };
+					}
+				};
+				let r = await run(ctx.hasUI ? ["--confirm-check"] : []);
+				if (r.status === "confirm" && r.confirm) {
+					if (declined.has(session[1])) {
+						return {
+							content: text("Not evaluated: Pi's user declined attached evaluation for this session, and is not asked again. Work from the source; the developer can still admit this session in a terminal (`formwork attach --admit`)."),
+							details: {},
+							isError: true,
+						};
+					}
+					// "No" first, so that a stray Enter does not admit the session
+					const choice = await ctx.ui.select(`${r.confirm.title}\n${r.confirm.message}`, ["No", ADMIT], { blockedKind: "permission" });
+					if (choice !== ADMIT) {
+						declined.add(session[1]);
+						return {
+							content: text("Not evaluated: Pi's user declined attached evaluation for this session. Do not try again; work from the source, or ask the user."),
+							details: {},
+							isError: true,
+						};
+					}
+					// the grant the dialog showed: formwork admits nothing if it changed meanwhile
+					r = await run(["--admit-confirmed", r.confirm.grant]);
+				}
+				return { content: text(r.text || "(no output)"), details: { status: r.status }, isError: r.status !== "ok" };
 			},
 		});
 	}

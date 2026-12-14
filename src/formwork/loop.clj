@@ -341,27 +341,98 @@
       (vec (keep read-registered (fs/glob d "*.edn")))
       [])))
 
+(defn ancestry
+  "This process's parent, grandparent and great-grandparent: [{:pid :start}], start times as
+   ISO-8601 strings (only processes whose start time can be read)."
+  []
+  (try
+    (loop [ph (java.lang.ProcessHandle/current) acc []]
+      (let [p (when (< (count acc) 3) (some-> ph .parent (.orElse nil)))
+            start (some-> p .info .startInstant (.orElse nil) str)]
+        (if (and p start) (recur p (conj acc {:pid (.pid p) :start start})) acc)))
+    (catch Exception _ [])))
+
+(defn- proc-alive?
+  "Does the process {:pid :start} (as `ancestry` gives it) still run?"
+  [{:keys [pid start]}]
+  (try (= start (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .info .startInstant (.orElse nil) str))
+       (catch Exception _ false)))
+
+(defn- with-registry-lock
+  "Calls `f` holding the registry's lock: a file in the private sessions directory, created in
+   place. Without the lock after two seconds, it calls `f` all the same: a hook waits no longer,
+   and registering stays best effort. The lock ends when its channel closes."
+  [f]
+  (let [ch (try (java.nio.channels.FileChannel/open
+                 (fs/path (sessions-dir) ".lock")
+                 (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE
+                                                      java.nio.file.StandardOpenOption/WRITE
+                                                      java.nio.file.LinkOption/NOFOLLOW_LINKS]))
+                (catch Exception _ nil))]
+    (try
+      (when ch
+        (let [until (+ (System/currentTimeMillis) 2000)]
+          (loop [] (or (try (.tryLock ch) (catch Exception _ nil))
+                       (when (< (System/currentTimeMillis) until) (Thread/sleep 20) (recur))))))
+      (f)
+      (finally (some-> ch .close)))))
+
+(defn- register-locked! [sid root harness label ended? procs started? key-hash]
+  (let [f (registry-file sid)
+        old (when (fs/exists? f) (read-registered f))
+        now (System/currentTimeMillis)
+        cut (fn [s n] (when (string? s) (let [s (str/trim s)] (when (seq s) (subs s 0 (min n (count s)))))))
+        ;; a key is set when the session is new, or replaces at a SessionStart a key whose
+        ;; process has gone (never on a session registered without one), and a process has
+        ;; one key only
+        replaced? (and started? (string? (:key-hash old)) (not= key-hash (:key-hash old))
+                       (not (proc-alive? (:key-proc old))))
+        key? (and (string? key-hash) (re-matches #"[0-9a-f]{64}" key-hash) (seq procs)
+                  (or (nil? old) (= key-hash (:key-hash old)) replaced?)
+                  (not-any? #(and (= (first procs) (:key-proc %)) (not= key-hash (:key-hash %)))
+                            (registered)))
+        e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since :key-hash :key-proc :last-ended-at])
+                         {:v protocol-version
+                          :session (str sid)
+                          :root (canonical root)
+                          :started-at (or (:started-at old) now)
+                          :active-at now})
+            ;; a session's harness is the one it was registered with first
+            (and (cut harness 40) (nil? (:harness old))) (assoc :harness (cut harness 40))
+            (cut label 80) (assoc :label (cut label 80))
+            ;; :last-ended-at stays when the session comes back: an admission given before it
+            ;; does not hold after it (formwork.attach/admitted?)
+            ended? (assoc :ended-at now :last-ended-at now)
+            (and (seq procs) (or started? (not= procs (:procs old)))) (assoc :procs (vec procs) :proc-since now)
+            (and key? (not= key-hash (:key-hash old))) (assoc :key-hash key-hash :key-proc (first procs))
+            (and key? replaced?) (assoc :last-ended-at now))]
+    (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
+      (write-private! f (pr-str e)))))
+
 (defn register!
   "Notes that session `sid` is active now at `root`: {:harness :label} as known; `ended?` marks
-   it ended (a session that comes back, resumed, is active again). Never fails."
-  [sid root {:keys [harness label ended?]}]
+   it ended (a session that comes back, resumed, is active again). Never fails.
+
+   `procs` (from `ancestry`, in a hook) records the harness process that runs the session, so
+   that an MCP server, which learns its session id once at start, can tell whether that id is
+   still its harness's current session (formwork.attach/identify-session): :proc-since is when
+   the session started, or was resumed, in that process (`started?`: a SessionStart).
+
+   `key-hash` (Pi): the SHA-256 of a secret that formwork's Pi extension holds for its process;
+   `formwork attached-eval` serves only callers that know it. It is set when the session is new,
+   and replaced only at a SessionStart once the process that set it (:key-proc) has gone (Pi
+   resumed the session): then the session counts as ended in between, so an admission given to
+   the old process does not pass to the new one.
+
+   `create?`: make formwork's loop directory when it is missing (attached evaluation is switched
+   on: it needs the registry also where no process has reported yet)."
+  [sid root {:keys [harness label ended? procs started? key-hash create?]}]
   (try
+    (when (and sid create? (not (fs/exists? (dir))))
+      (fs/create-dirs (state/base-dir))
+      (private-dir! (dir)))
     (when (and sid (private? (dir) true) (private-dir! (sessions-dir)))
-      (let [f (registry-file sid)
-            old (when (fs/exists? f) (read-registered f))
-            now (System/currentTimeMillis)
-            cut (fn [s n] (when (string? s) (let [s (str/trim s)] (when (seq s) (subs s 0 (min n (count s)))))))
-            e (cond-> (merge (select-keys old [:harness :label :started-at])
-                             {:v protocol-version
-                              :session (str sid)
-                              :root (canonical root)
-                              :started-at (or (:started-at old) now)
-                              :active-at now})
-                (cut harness 40) (assoc :harness (cut harness 40))
-                (cut label 80) (assoc :label (cut label 80))
-                ended? (assoc :ended-at now))]
-        (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
-          (write-private! f (pr-str e)))))
+      (with-registry-lock #(register-locked! sid root harness label ended? procs started? key-hash)))
     (catch Exception _ nil))
   nil)
 

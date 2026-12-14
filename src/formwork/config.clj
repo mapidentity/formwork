@@ -28,6 +28,7 @@
       :verify  {:auto :off}                 ; off | batch | each
       :lint    {:enabled true :report #{:broken :suspicious}}  ; or by level: #{:error :warning}
       :tools   []                           ; extra agent tools: eval test outline replace-form insert-form
+                                            ; (attached-eval: only from the user's config, FORMWORK_TOOLS or --tools)
       :loop    {:enabled true               ; read what the project's own tools report (formwork-report)
                 :wait-ms 2000               ; after an edit: wait this long for the project's load report
                 :stop :block}}              ; block | report | off: a failed load of the agent's text at Stop"
@@ -51,6 +52,13 @@
 (def needs-trust
   "Settings that make formwork run project code automatically (see the namespace doc)."
   #{:verify/auto})
+
+(defn attach-dir
+  "Where `formwork attach` keeps its grants: $XDG_CONFIG_HOME/formwork (empty: ~/.config/formwork)."
+  []
+  (str (fs/path (or (some-> (System/getenv "XDG_CONFIG_HOME") not-empty)
+                    (str (fs/path (System/getProperty "user.home") ".config")))
+                "formwork")))
 
 (defn user-config-file []
   (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/path (System/getProperty "user.home") ".config")))
@@ -150,13 +158,25 @@
       (first (:format tasks)) (assoc :format/command (:command (first (:format tasks))))
       (first (:test tasks)) (assoc :test/command (:command (first (:test tasks)))))))
 
+(defn attached-eval-wanted?
+  "Has the user asked for attached evaluation where they can switch it on: FORMWORK_TOOLS, or else
+   their own configuration? Reads no project file (cheap enough for every hook); whether it is on
+   for a project is `(value config :tools)`, where a project's .formwork.edn can still leave it off."
+  []
+  (contains? (if-let [env (some-> (System/getenv "FORMWORK_TOOLS") str/trim not-empty)]
+               (set (map kw (words env)))
+               (or (:tools (from-file (read-user-config))) #{}))
+             :attached-eval))
+
 (defn resolve-config
   "{setting {:value v :source s}} for the project inventory `inv` (formwork.discovery) and the
    invocation options `opts`. :source is one of invocation, formwork (with :file), project,
    user, default."
   [inv opts]
   (let [project-file (get-in inv [:formwork-config :file])
-        from-project-file (from-file (get-in inv [:formwork-config :config]))
+        ;; a repository cannot switch on attached evaluation for its users (docs/attach.md)
+        from-project-file (let [m (from-file (get-in inv [:formwork-config :config]))]
+                            (cond-> m (contains? m :tools) (update :tools disj :attached-eval)))
         trusted (delay (trusted? project-file))
         layers [[:invocation (from-invocation opts) nil]
                 [:formwork from-project-file project-file]

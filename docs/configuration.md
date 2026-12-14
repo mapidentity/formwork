@@ -92,6 +92,15 @@ formatter's own file. formwork never duplicates them.
           :stop :block}}                ; :block | :report | :off: a failed load at Stop
 ```
 
+`:attached-eval` (`clj_attached_eval`, [attach.md](attach.md)) is taken only from:
+- your own configuration (`~/.config/formwork/config.edn`);
+- `FORMWORK_TOOLS`;
+- `formwork mcp --tools`, which a project's `.mcp.json` may use to offer the tool.
+
+formwork ignores it in a repository's `.formwork.edn`, trusted or not. Switching the tool on
+authorizes nothing: the developer still attaches the process and admits each session in a
+terminal ([attach.md](attach.md)). The MCP server offers the tool only under Claude Code.
+
 Configuration keys may still change before 1.0. A change is listed in the
 [changelog](../CHANGELOG.md).
 
@@ -246,6 +255,9 @@ formwork guard on | off | status    JVM: the guard for every test run of this us
 formwork hook                       Claude-Code-style hook adapter (--harness NAME, --label TEXT:
                                     how the live loop's session registry names the session)
 formwork mcp                        MCP server (stdio, experimental)
+formwork attach [--to RUNTIME] [--hours N]
+                                    in a terminal: let agents evaluate in the project's running
+                                    process; --admit, --ack, --status, --off (docs/attach.md)
 ```
 
 - `--json` gives every result as JSON, and `--project DIR` sets the project root.
@@ -288,6 +300,9 @@ formwork mcp                        MCP server (stdio, experimental)
 - **Per user**, `~/.cache/formwork/loop/` (the same base directory; mode 0700, files 0600):
   what the project's processes report through `formwork-report`, one file per process, and
   which session took which pointer. Deleted seven days after a process ended.
+- **Attached evaluation** (experimental): the grants in `~/.config/formwork/attach.edn` (0600),
+  and under `~/.cache/formwork/attach/` a metadata log, a lock per process, the sessions
+  formwork opened and the marker of an uncertain evaluation ([attach.md](attach.md)).
 - **Robustness**: state files are written atomically, and concurrent formwork processes for one
   project take turns. Damaged or unwritable state is ignored, and formwork then works without
   it.

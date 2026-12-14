@@ -23,7 +23,8 @@
 
 (def ^:private end-to-end
   "Namespaces with real projects and the real launcher (slower): `bb test:integration`."
-  '#{formwork.integration-test formwork.loop-integration-test formwork.reliability-test})
+  '#{formwork.integration-test formwork.loop-integration-test formwork.reliability-test
+    formwork.attach-integration-test})
 
 (defn run
   "Unit tests (everything but the end-to-end tests)."

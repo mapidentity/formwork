@@ -4,6 +4,34 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## Unreleased (0.5.0, experimental; not published)
+
+### Added
+
+- **Attached evaluation (experimental, off by default; Linux and macOS):** `clj_attached_eval`
+  lets an agent evaluate in the developer's own running process, through its nREPL, after the
+  developer attached that process in a terminal (`formwork attach`) and admitted the agent's
+  session. How it works:
+  - The operating system confirms the process's identity before every call: the listening
+    socket, and the server side of formwork's own connection.
+  - Each call runs in a session of its own, in the agent's scratch namespace, and that session
+    is closed afterwards.
+  - Obvious loading, lifecycle and process-ending calls are refused.
+  - After an evaluation that may still run, nothing more is evaluated until the developer
+    acknowledges it.
+
+  Nothing in a repository can switch it on or authorize it. `clj_eval` is unchanged. See
+  [docs/attach.md](docs/attach.md); the decisions are in
+  [docs/nrepl-design.md](docs/nrepl-design.md) R0.
+- A minimal nREPL client in Babashka (`formwork.nrepl`); no new dependency.
+- The hooks record the harness process that runs each session, so that an MCP server can tell
+  whether the session it was started for is still its harness's current one.
+
+An independent security review of attached evaluation found eight issues. All are fixed with
+regression tests; [docs/loop-security-review.md](docs/loop-security-review.md) lists them.
+Readiness for a release, and the decisions still open:
+[docs/nrepl-design.md](docs/nrepl-design.md) R0b.
+
 ## 0.4.1 — 2026-12-14
 
 A maintenance release.

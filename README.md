@@ -173,6 +173,7 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
 | **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher (below) | experimental, since 0.4.0; with no reporting process nothing changes |
+| `clj_attached_eval`: the agent evaluates in *your* running process, through its nREPL, after you attach it in a terminal and admit the agent's session | the tool (your own configuration, `FORMWORK_TOOLS`, or the MCP server's arguments), then `formwork attach` in a terminal | experimental, since 0.5.0; Claude Code and Pi; Linux, and macOS (tested in CI); [docs/attach.md](docs/attach.md) |
 
 ### The live loop (experimental)
 
@@ -212,9 +213,35 @@ hook per prompt (about 80 ms, measured).
 These capabilities are demonstrated (scripted runs in two real projects, and one run with two
 real agents), not shown to make agents more accurate or developers faster: that is not
 measured yet ([docs/loop-research-plan.md](docs/loop-research-plan.md)). A successful load says
-the text loaded, not that the change works or that a fresh process would load it. formwork does
-not connect to your application's nREPL in this release. Design and limits:
-[docs/loop-design.md](docs/loop-design.md).
+the text loaded, not that the change works or that a fresh process would load it. The live loop
+never connects to your application's nREPL; only attached evaluation does, after you attach the
+process. Design and limits: [docs/loop-design.md](docs/loop-design.md).
+
+### Attached evaluation (experimental)
+
+`clj_eval` evaluates in a REPL that formwork starts. `clj_attached_eval` evaluates in **your own
+running application**, with its live state, through its nREPL server. The second is a separate
+tool, off until you switch it on ([docs/attach.md](docs/attach.md#1-switch-the-tool-on-once)).
+Even then it does nothing until you have done two things in a terminal:
+- authorized that one process (`formwork attach`);
+- admitted the agent's session, there or, in Pi, in Pi's dialog.
+
+```sh
+formwork attach          # in the project, in a terminal: shows the process, asks, and admits sessions
+formwork attach --off    # revoke
+```
+
+Things to know:
+- **It is not read-only.** What the agent's code does happens in your process.
+- formwork checks the process's identity with the operating system before each call.
+- It evaluates in a scratch namespace of the agent's own, refuses malformed code instead of
+  repairing it, and refuses obvious loading and lifecycle calls.
+- It never loads code, restarts or ends your process: your project keeps loading its own code.
+- A result is an observation of one process at one moment, not verification.
+- formwork is not a sandbox. Processes of your own user can get around its checks.
+
+[docs/attach.md](docs/attach.md) has the details: supported harnesses and platforms, and the
+security limits.
 
 ## Configuration
 

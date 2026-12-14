@@ -82,6 +82,29 @@
                                (not (str/blank? before)) (assoc :before before)
                                (not (str/blank? after)) (assoc :after after))))}
 
+   "attached-eval"
+   {:name "clj_attached_eval"
+    :description (str "Optional. Evaluates Clojure code in the developer's own running process (their application, with its live "
+                      "state), through its nREPL, only as far as the developer authorized it: they attach the process in a terminal "
+                      "(`formwork attach`) and admit this session. Without that it says so; there is nothing to work around. Use "
+                      "it to look at the running application: what a function returns with the live data, what an atom or "
+                      "component holds, why a value differs from what the source suggests. It is not read-only: what your code "
+                      "does happens in the developer's process. Definitions go into your own scratch namespace. The code must "
+                      "read as Clojure: malformed code is refused, not repaired. It never loads code: edit the files, and the "
+                      "project's own loader loads them and reports. Do not start, stop or reset the application. Results are "
+                      "observations of one process at one moment, not verification. Not clj_eval: clj_eval runs in a separate "
+                      "REPL that formwork starts.")
+    :inputSchema {:type "object"
+                  :properties {:code {:type "string" :description "Clojure code: one or more forms, evaluated one at a time"}
+                               :ns {:type "string" :description "Optional: a loaded namespace of the application to evaluate in (to reach private functions). Default: your scratch namespace"}
+                               :runtime {:type "string" :description "Optional: the runtime id, when several processes are attached"}
+                               :timeout {:type "integer" :description "Optional: seconds, default 30, at most 600"}}
+                  :required ["code"]}
+    :call (fn [root {:keys [code ns runtime timeout]}]
+            ((requiring-resolve 'formwork.attached/run) root code
+             ((requiring-resolve 'formwork.attach/identify-session) {:via-env? true})
+             {:ns ns :runtime runtime :timeout timeout}))}
+
    "check"
    {:name "clj_check"
     :description "Check the Clojure files changed since the last call: unbalanced delimiters are fixed when that is safe, and problems the changes introduced are reported. The other tools of this server do this automatically before they run."
@@ -105,7 +128,9 @@
         {:content [{:type "text" :text (str "Missing required parameter: " (str/join ", " missing))}] :isError true}
         (let [notes (pending-notes root)
               r (try ((:call tool) root arguments)
-                     (catch Exception e {:status :error :text (str name " failed: " (ex-message e))}))
+                     (catch Exception e {:status :error :text (str name " failed: " (ex-message e))})
+                     ;; deeply nested input can exhaust a reader's stack; the server stays up
+                     (catch StackOverflowError _ {:status :error :text (str name " failed: the input is nested too deeply to process")}))
               ;; an edit made by this call is checked by the command itself; nothing is pending after it
               _ (when (#{"clj_replace_form" "clj_insert_form"} name) (project/changes! root))
               body (-> (str/join "\n\n" (remove str/blank? [notes (:text r)]))
@@ -133,16 +158,30 @@
       (when (some? id)
         {:jsonrpc "2.0" :id id :error {:code -32601 :message (str "Method not found: " method)}}))))
 
+(defn offered
+  "The tool definitions this server offers of `selected` (names). Attached evaluation is offered
+   where it is supported: under Claude Code, which tells its MCP servers their session
+   (formwork.attach/supported-harnesses)."
+  [selected]
+  (let [harness? (and (some #{"attached-eval"} selected)          ; formwork.attach only when asked for
+                      (seq ((requiring-resolve 'formwork.attach/env-session-ids))))]
+    (mapv tool-defs (filter #(and (tool-defs %) (or harness? (not= "attached-eval" %))) selected))))
+
 (defn serve
   "Reads requests from stdin until it closes. stdout carries only protocol messages."
   [{:keys [project tools]}]
   (let [root (project/root (or project "."))
         selected (or (some-> tools (str/split #",")) default-tools)
         unknown (remove tool-defs selected)
-        tools (mapv tool-defs (filter tool-defs selected))
+        attached? (some #{"attached-eval"} selected)
+        harness? (and attached? (seq ((requiring-resolve 'formwork.attach/env-session-ids))))
+        tools (offered selected)
         out *out*]
     (when (seq unknown)
       (binding [*out* *err*] (println "formwork mcp: unknown tools ignored:" (str/join ", " unknown))))
+    (when (and attached? (not harness?))
+      (binding [*out* *err*]
+        (println "formwork mcp: clj_attached_eval is not offered: attached evaluation is supported in Claude Code (which sets CLAUDE_CODE_SESSION_ID) and Pi only")))
     (try (project/snapshot! root {}) (catch Exception _ nil))
     (binding [*out* *err*]                       ; nothing but protocol messages may reach stdout
       (loop []
@@ -150,7 +189,9 @@
           (when-not (str/blank? line)
             (let [response (try (handle root tools (json/parse-string line true))
                                 (catch Exception e
-                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message (str "Parse error: " (ex-message e))}}))]
+                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message (str "Parse error: " (ex-message e))}})
+                                (catch StackOverflowError _
+                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message "Parse error: nested too deeply"}}))]
               (when response
                 (binding [*out* out]
                   (println (json/generate-string response))

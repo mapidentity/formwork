@@ -125,3 +125,85 @@ no build output, cache or experiment trace is tracked. The license is MIT throug
 `formwork-report` is part of it and has no dependencies. The example patches contain short
 context excerpts of two MIT-licensed projects, named with their licenses in
 examples/loop/README.md.
+
+## Attached evaluation (2026-12-14, branch `nrepl-attach`)
+
+A reviewer that had not written the code reviewed attached evaluation. It covered
+`formwork.nrepl`, `formwork.endpoint`, `formwork.attach`, `formwork.attached` and their parts in
+the command line, the MCP server, the registry and the Pi extension. The reference was the
+decision record and threat model of [nrepl-design.md](nrepl-design.md) (R0, R9). It considered
+these attackers:
+- a malicious or confused model;
+- a malicious repository;
+- another local user;
+- a hostile application or server;
+- races around restarts and reused ports or pids;
+- a second agent session.
+
+It ran its own servers and scripts in a copy, against a scratch state directory. It found no way
+past the operating-system identity checks: a call reaches only the granted process, and formwork
+interrupts and closes only its own sessions **[tested by the reviewer]**. Each finding below was
+then fixed with a regression test **[tested]**.
+
+| # | finding | severity | what was done | test |
+|---|---|---|---|---|
+| 1 | a hostile server could exceed the bounds: many large strings in one message (600 MB of memory), thousands of values for one form (a 15 MB result), whole exception texts | medium | 1 MiB kept per message, 1,000 replies per request, 100 values per form, 64 statuses, exception texts cut to 3,000 characters | `values-exceptions-and-messages-are-bounded` |
+| 2 | formwork's own commands let a shell make up a Pi session with its own key and admit it with `--admit-confirmed`, or put a key on a Claude Code session | medium | keys only on new sessions (or replacing a dead process's), one key per process; the caller must be the key's process; a session keeps its first harness; `attached-eval` refuses unless the user switched the tool on. Documented as safeguards of the interface, not a barrier: a same-user process can still edit formwork's files | `the-command-line-serves-only-the-pi-extension`; from inside Pi, all three ways refused |
+| 3 | two first callers could each create the per-process lock file and both hold "the" lock | medium-low | the lock file is created in place, never renamed over | `the-lock-holds-when-two-create-it` |
+| 4 | a revocation could be lost to a concurrent change of the store, and did not stop a call in progress | medium-low | the store changes under a lock; revocation removes grants by id; the grant and the admission are read again in the lock and before each form | `a-revocation-stops-the-next-form` |
+| 5 | an admission outlived the session's end when the same session id came back | medium-low | the registry keeps the last end; an admission older than it does not count | `admission` |
+| 6 | the "may still run" marker failed open when the state directory was not private | low | nothing is sent unless the lock and the marker can be had | `without-a-private-state-directory-nothing-is-sent` |
+| 7 | Pi's "yes" could admit a grant other than the one the dialog showed | low | the dialog's grant id is sent back; another grant admits nothing | `admission` |
+| 8 | text from the application, the server or reports reached the agent and the attach screen unsanitized | low | control characters removed everywhere; the application's output indented so no line reads like formwork's | `application-text-cannot-pose-as-formworks` |
+| — | notes | — | the outcome text no longer understates Babashka's interrupts; `--port` is parsed; the session records are read only from private files and kept when the server does not answer; the design's superseded passages are marked | — |
+
+**What is left, by design.** A process of the same user can get around attached evaluation in
+several ways:
+- connect to the nREPL port itself;
+- edit formwork's files;
+- drive a terminal;
+- start an agent session of its own in a subshell;
+- start formwork's MCP server itself, so that an admitted Claude Code session skips Claude
+  Code's per-tool prompt.
+
+[attach.md](attach.md) says so.
+
+**A second review, of the fixes** (the same day, by another reviewer that had not written the
+code). It confirmed findings 3, 4 and 7 closed. It showed that three were not fully closed, and
+found a regression. Each item below was then fixed with a regression test **[tested]**, and the
+reviewer's reproductions were run again against the fixed code:
+
+| item | what the reviewer showed | what was done | test or run |
+|---|---|---|---|
+| 1, again | the budget counted only kept string bytes: one message of 5,000 lists of 10,000 empty strings took the client to 1.59 GB | every decoded value costs 32 bytes of the 1 MiB budget | `values-exceptions-and-messages-are-bounded`; the reviewer's message is now refused after 66 ms, peak 114 MB (71 MB at start) |
+| 2, again | one shell could still register a session of its own with its own key and admit it through `--admit-confirmed`, because the key's process was then the shell; a caller's own `--tools` switched the tool on; a shell could re-key an admitted session whose Pi had died | `attached-eval` serves a Pi process only when its input is a terminal (Linux: /proc; macOS: `lsof` of that one descriptor), which a command an agent runs does not have; the switch is read without the caller's `--tools`; a key replaced after its process has gone counts as the session's end | `the-command-line-serves-only-the-pi-extension`, `reading-a-terminal`; the reviewer's three scripts now refused |
+| 5, again | the registry's cleanup forgets an ended session after two hours; noted again, the session got its old admission back | an admission older than the session's registry entry does not count | `a-session-the-registry-noted-again-is-admitted-anew` |
+| 8, again | harness names, a grant's project in Pi's dialog, Unicode line separators and bidirectional controls were not cleaned | cleaned | `application-text-cannot-pose-as-formworks` |
+| regression | a Pi session first noted without a key could never get one (as when the loop's directory came later) | a key is taken on any new registry entry; it is replaced only at a SessionStart | `the-command-line-serves-only-the-pi-extension` |
+| low | `attach --off` failed in a directory that was not private, where the grants were still honoured | the grant store counts only in a private directory, as it is written | `the-grant-store-counts-only-in-a-private-directory` |
+| low | `attach --admit` reported success when the store could not be written; the lock's refusal message did not name a directory that was not private | both corrected; also, a session whose admission ended can be admitted again (it was not offered) | `admitting-again-a-session-whose-admission-ended`; `without-a-private-state-directory-nothing-is-sent` |
+| read | the registry was written without a lock, so an end could be lost to a concurrent hook | the registry changes under a lock (waited for at most 2 s) | — |
+| found while fixing | with the live loop switched off, hooks registered no session, so attached evaluation could identify none | sessions are registered where attached evaluation is switched on, or a grant store exists | `attached-evaluation-registers-sessions-without-the-live-loop` |
+
+Driving a terminal of its own (for example with `script`) still lets a same-user process pass the
+terminal check. That is the D2 bar, the same as `formwork attach`'s, and attach.md says so.
+
+**A third, focused review, of the 0.5.0 decisions** (R0c in [nrepl-design.md](nrepl-design.md),
+by another reviewer, on the code before the release). It covered:
+- the refusal of malformed code, including that reading evaluates nothing;
+- harness gating on both paths;
+- text injected into Pi's dialog;
+- what a repository can control;
+- the hooks' check whether to register sessions.
+
+It also reran the earlier reproductions: self-admission, re-keying, the flood of empty values
+and the lock race. All of them held. It found no release-blocking defect and three low ones,
+each fixed with a regression test **[tested]**:
+
+| item | what the reviewer showed | what was done | test or run |
+|---|---|---|---|
+| D1 | some later forms pass formwork's reader check and fail in the runtime's reader, so the forms before them ran: `#?@` at the top level, an invalid `#inst`, an unknown alias or tag | refused before anything is sent: top-level `#?@`, and an `#inst` or `#uuid` its reader would not accept. Aliases, other tags and compiling depend on the process and are decided there; attach.md says so | `malformed-code-is-refused-before-anything-is-sent`; against nREPL 1.5.1: `#?@`, `#inst` and `#uuid` refused with no marker written; an alias and an unknown tag fail after the earlier form ran, as documented |
+| D2 | a carriage return inside a string was sent as a newline (rewrite-clj's text of a node) | each form is cut out of the code by position, exactly as written. nREPL's reader itself still reads a carriage return in code as a newline, with any client (nREPL 1.8.0 and Babashka's server checked) | `malformed-code-is-refused-before-anything-is-sent` ("each form exactly as written") |
+| D3 | 100,000 nested `[` exhausted the reader's stack and ended formwork's MCP server, with every tool (also before 0.5.0, through the managed `clj_eval`) | refused as nested too deeply; the MCP server answers any tool's stack overflow as that tool's failure and goes on | `deep-nesting-does-not-end-the-mcp-server` |
+| note | a registry entry first noted without a harness (hook settings older than 0.4.0) takes the harness the next registration names | kept: it gains nothing without the harness's own session identity (Claude Code's session id with its process as an ancestor, or the Pi process's key) | — |
+| note | the MCP server offers the tool when its own command line names it, even if the project's `.formwork.edn` leaves it off | kept: the tool list is a choice of visibility, not of authority | — |
