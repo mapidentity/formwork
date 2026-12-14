@@ -83,7 +83,39 @@
         true
         (finally (fs/delete-if-exists tmp))))))
 
-(defn- read-private [f]
+(defn with-file-lock
+  "Calls `f` holding an exclusive lock on `file` (created 0600 in place, never renamed over, in a
+   private directory), waiting at most `wait-ms`: {:value (f)}, or nil when the lock was not had
+   or the file is not private. The lock ends when its channel closes, also when this process dies."
+  [file wait-ms f]
+  (when (mkdir-private! (str (fs/parent file)))
+    (let [p (fs/path file)
+          ch (try (java.nio.channels.FileChannel/open
+                   p (into-array java.nio.file.OpenOption [java.nio.file.StandardOpenOption/CREATE
+                                                          java.nio.file.StandardOpenOption/WRITE
+                                                          LinkOption/NOFOLLOW_LINKS]))
+                  (catch Exception _ nil))]
+      (when ch
+        (try
+          (when @posix?
+            (try (Files/setPosixFilePermissions p (PosixFilePermissions/fromString "rw-------")) (catch Exception _ nil)))
+          (when (private? file)
+            (let [until (+ (System/currentTimeMillis) wait-ms)
+                  lk (loop []
+                       (or (try (.tryLock ch) (catch Exception _ nil))
+                           (when (< (System/currentTimeMillis) until) (Thread/sleep 50) (recur))))]
+              (when lk {:value (f)})))
+          (finally (.close ch)))))))
+
+(defn clean
+  "Text from the application, the server or a report, for showing: control characters (terminal
+   escapes) removed; with `one-line?`, line breaks and tabs become spaces."
+  ([s] (clean s false))
+  ([s one-line?]
+   (let [t (str/replace (str s) #"[\x00-\x08\x0b-\x1f\x7f\x{80}-\x{9f}]" "")]
+     (if one-line? (str/replace t #"[\n\t]" " ") t))))
+
+(defn read-private [f]
   (when (and (private? f) (< (fs/size f) (* 1024 1024)))
     (try (edn/read-string (slurp f)) (catch Exception _ nil))))
 
@@ -124,7 +156,10 @@
 (defn- save! [gs]
   (write-private! (grants-file) (pr-str {:v 1 :grants (vec gs)})))
 
-(defn- update-grants! [f] (save! (f (grants))))
+(defn- update-grants!
+  "Changes the store under its lock; truthy when the change was written."
+  [f]
+  (:value (with-file-lock (str (grants-file) ".lock") 5000 #(save! (f (grants))))))
 
 (defn runtime-key
   "A name for one process (pid and start time), for the files kept about it."
@@ -132,6 +167,11 @@
   (subs (sha1-hex (str pid " " process-start)) 0 12))
 
 (defn expired? [g] (>= (now) (:expires-at g)))
+
+(defn current
+  "Grant `id` as the store holds it now, when it exists and has not expired."
+  [id]
+  (first (filter #(and (= id (:grant %)) (not (expired? %))) (grants))))
 
 (defn related-grants
   "The unexpired grants whose project and `root` are related (the same directory, or one
@@ -161,6 +201,14 @@
 
 (defn- registry-entry [sid] (first (filter #(= sid (:session %)) (loop/registered))))
 
+(defn admitted?
+  "Is session `sid` admitted to grant `g` now? The session must be in the registry and not have
+   ended since it was admitted: an end ends the admission, also when the session resumes later."
+  [g sid]
+  (let [a (get-in g [:sessions sid]) e (registry-entry sid)]
+    (boolean (and (map? a) e (not (integer? (:ended-at e)))
+                  (> (long (or (:admitted-at a) 0)) (long (or (:last-ended-at e) 0)))))))
+
 (defn- parent-proc []
   (try (let [ph (.orElse (.parent (java.lang.ProcessHandle/current)) nil)]
          (when ph {:pid (.pid ph) :start (some-> (.startInstant (.info ph)) (.orElse nil) str)}))
@@ -189,7 +237,10 @@
       (cond (nil? session) {:error "the agent session is unknown"}
             (nil? e) {:error (str "session " (subs session 0 (min 8 (count session))) " is not in formwork's session registry (formwork's hooks register it when the session starts)")}
             (not (and (string? key) (string? (:key-hash e))
-                      (java.security.MessageDigest/isEqual (.getBytes (sha256-hex key) "UTF-8") (.getBytes ^String (:key-hash e) "UTF-8"))))
+                      (java.security.MessageDigest/isEqual (.getBytes (sha256-hex key) "UTF-8") (.getBytes ^String (:key-hash e) "UTF-8"))
+                      ;; and called by the process that registered the key (Pi itself), not by
+                      ;; something a command started
+                      (= (parent-proc) (select-keys (:key-proc e) [:pid :start]))))
             {:error (str "this call does not come from the session's own Pi extension, or the session is open in a second Pi process"
                          " (`formwork attached-eval` serves formwork's Pi extension; agents use the clj_attached_eval tool)")}
             (integer? (:ended-at e)) {:error "this agent session has ended"}
@@ -252,7 +303,7 @@
   [root {:keys [port]}]
   (for [h (loop/runtimes root)
         :when (:live? h)
-        :let [pf (if port {:port port} (port-file-port (:root h)))
+        :let [pf (if-let [p (some-> port str parse-long)] {:port p} (port-file-port (:root h)))
               base {:runtime h :pid (:pid h) :process-start (:process-start h)}]]
     (if (:error pf)
       (assoc base :error (:error pf))
@@ -301,7 +352,7 @@
     (cond (< s 90) (str s " s ago") (< s 5400) (str (quot s 60) " min ago") :else (str (quot s 3600) " h ago"))))
 
 (defn- session-line [i s]
-  (str "  " i ") " (or (:harness s) "agent") (when (:label s) (str " \"" (:label s) "\""))
+  (str "  " i ") " (clean (or (:harness s) "agent") true) (when (:label s) (str " \"" (clean (:label s) true) "\""))
        "  session " (subs (:session s) 0 (min 8 (count (:session s))))
        ", started " (clock (:started-at s)) ", active " (ago (:active-at s))))
 
@@ -333,12 +384,12 @@
 (defn- describe-candidate [c d]
   (let [h (:runtime c) proc (:process c)]
     (str/join "\n"
-              [(str "  project   " (:root h))
-               (str "  runtime   " (:runtime h) (when-let [l (get-in h [:watching :loader])] (str " (" l ")")) ", reporting since " (clock (get-in h [:watching :since] 0)))
-               (str "  process   pid " (:pid c) ", started " (clock (:process-start c)) ", working directory " (:cwd proc))
-               (str "            " (let [cmd (str (:command proc))] (if (> (count cmd) 160) (str (subs cmd 0 160) " …") cmd)))
-               (str "  endpoint  nREPL on 127.0.0.1:" (:port c) (when (:port-file c) (str " (from " (:port-file c) ")"))
-                    (when-let [v (get-in d [:versions "nrepl"])] (str ", nREPL " v)))
+              [(str "  project   " (clean (:root h) true))
+               (str "  runtime   " (:runtime h) (when-let [l (get-in h [:watching :loader])] (str " (" (clean l true) ")")) ", reporting since " (clock (get-in h [:watching :since] 0)))
+               (str "  process   pid " (:pid c) ", started " (clock (:process-start c)) ", working directory " (clean (:cwd proc) true))
+               (str "            " (let [cmd (clean (:command proc) true)] (if (> (count cmd) 160) (str (subs cmd 0 160) " …") cmd)))
+               (str "  endpoint  nREPL on 127.0.0.1:" (:port c) (when (:port-file c) (str " (from " (clean (:port-file c) true) ")"))
+                    (when-let [v (get-in d [:versions "nrepl"])] (str ", nREPL " (clean v true))))
                (str "  identity  the listening socket and formwork's connection belong to pid " (:pid c)
                     " (" (name (endpoint/platform)) ", from the operating system)")])))
 
@@ -442,8 +493,11 @@
              (:runtime opts) (filter #(= (:runtime opts) (:runtime %))))]
     (if (empty? gs)
       {:status :ok :text "No grant on this project."}
-      (do (update-grants! (fn [all] (remove (set gs) all)))
-          {:status :ok :text (str "Revoked " (count gs) " grant" (when (> (count gs) 1) "s") ". An evaluation already running keeps its own deadline.")}))))
+      (let [ids (set (map :grant gs))]
+        (if (update-grants! (fn [all] (remove #(ids (:grant %)) all)))
+          {:status :ok :text (str "Revoked " (count gs) " grant" (when (> (count gs) 1) "s")
+                                  ". An evaluation already running sends no further form; the one being evaluated keeps its deadline.")}
+          {:status :failed :text (str "Could not revoke: " (grants-file) " could not be changed (busy or not private). Try again.")})))))
 
 ;; ------------------------------------------------------------------ uncertain evaluations (D12)
 
@@ -486,11 +540,10 @@
        ["Attached evaluation (experimental):"]
        (for [g gs
              :let [v (when-not (expired? g) (verify g))
-                   m (uncertain g)
-                   open (set (map :session (open-sessions root)))]]
+                   m (uncertain g)]]
          (str/join "\n"
                    (concat
-                    [(str "  runtime " (:runtime g) ", pid " (:pid g) " started " (clock (:process-start g)) ", nREPL " (or (:nrepl g) "?") " on 127.0.0.1:" (:port g))
+                    [(str "  runtime " (:runtime g) ", pid " (:pid g) " started " (clock (:process-start g)) ", nREPL " (clean (or (:nrepl g) "?") true) " on 127.0.0.1:" (:port g))
                      (str "    " (cond (expired? g) "expired"
                                        (:ok? v) (str "available until " (day-clock (:expires-at g)))
                                        :else (str "not usable: " (:reason v) " (the grant is withdrawn at the next call)")))
@@ -499,7 +552,7 @@
                       ["    no session admitted"]
                       (for [[sid s] (:sessions g)]
                         (str "    admitted: " (or (:harness s) "agent") " " (subs sid 0 (min 8 (count sid)))
-                             (when (:label s) (str " \"" (:label s) "\"")) " (" (name (:via s)) ", " (clock (:admitted-at s)) ")"
-                             (when-not (open sid) " — ended"))))
+                             (when (:label s) (str " \"" (clean (:label s) true) "\"")) " (" ({:pi-confirm "Pi's dialog"} (:via s) (name (:via s))) ", " (clock (:admitted-at s)) ")"
+                             (when-not (admitted? g sid) " — ended (no longer admitted)"))))
                     (when m [(str "    REFUSING evaluations: evaluation " (:eval m) " (" (name (:outcome m)) ", " (clock (:at m)) ") may still run; `formwork attach --ack` after checking")])
                     (when-not (:interrupt? g) ["    this server offers no interrupt: at a deadline formwork can only stop waiting"]))))))))

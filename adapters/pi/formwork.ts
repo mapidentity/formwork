@@ -150,9 +150,11 @@ const sessionOf = (ctx: SessionCtx): string[] => {
 // and the session's name when it has one (`pi --name`).
 // This Pi process's secret for attached evaluation (clj_attached_eval). formwork registers its
 // hash with the session when the session starts, and `formwork attached-eval` serves only calls
-// that carry the secret: session ids are no secret, so without it a command the agent runs could
-// pose as an admitted session, or answer Pi's dialog for itself. Kept on globalThis, so that
-// /reload, which loads this file again in the same process, keeps it.
+// that carry the secret and come from this process. Session ids are no secret, so without it a
+// command the agent runs could simply name an admitted session. It is a safeguard of formwork's
+// own interface, not a barrier: a process of the same user can still get around formwork
+// (docs/attach.md, "Security limits"). Kept on globalThis, so that /reload, which loads this
+// file again in the same process, keeps it.
 const KEY_SLOT = Symbol.for("formwork.attached-eval.key");
 const processKey = (): string => {
 	const g = globalThis as unknown as Record<symbol, string | undefined>;
@@ -500,7 +502,7 @@ export default function (pi: ExtensionAPI) {
 						json: true,
 					});
 					try {
-						return JSON.parse(r.out) as { status?: string; text?: string; confirm?: { title: string; message: string } };
+						return JSON.parse(r.out) as { status?: string; text?: string; confirm?: { grant: string; title: string; message: string } };
 					} catch {
 						return { status: "error", text: r.out || "formwork gave no answer" };
 					}
@@ -524,7 +526,8 @@ export default function (pi: ExtensionAPI) {
 							isError: true,
 						};
 					}
-					r = await run(["--admit-confirmed"]);
+					// the grant the dialog showed: formwork admits nothing if it changed meanwhile
+					r = await run(["--admit-confirmed", r.confirm.grant]);
 				}
 				return { content: text(r.text || "(no output)"), details: { status: r.status }, isError: r.status !== "ok" };
 			},

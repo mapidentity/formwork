@@ -451,10 +451,15 @@ Common options: --project DIR (default: nearest project root above the current d
    clj_attached_eval tool."
   [_ opts]
   (let [{:keys [code key]} (try (json/parse-string (slurp *in*) true) (catch Exception _ nil))
-        who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :key key})]
-    ((requiring-resolve 'formwork.attached/run) (loop-root opts) code who
-     {:ns (:ns opts) :runtime (:to opts) :timeout (:timeout opts)
-      :admit-confirmed (:admit-confirmed opts) :confirm-check (:confirm-check opts)})))
+        root (loop-root opts)]
+    ;; the user switched the tool on (their configuration or FORMWORK_TOOLS; never the repository's)
+    (if-not (contains? (config/value (:config (project/context root opts)) :tools) :attached-eval)
+      {:status :failed :outcome :refused
+       :text "Not evaluated: attached evaluation is not switched on (`:attached-eval` in your own configuration or FORMWORK_TOOLS; docs/attach.md)."}
+      (let [who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :key key})]
+        ((requiring-resolve 'formwork.attached/run) root code who
+         {:ns (:ns opts) :runtime (:to opts) :timeout (:timeout opts)
+          :admit-confirmed (:admit-confirmed opts) :confirm-check (:confirm-check opts)})))))
 
 (defn run-tests [[target] opts]
   (let [root (project-root opts)
@@ -1114,7 +1119,7 @@ Common options: --project DIR (default: nearest project root above the current d
    "insert-form" [insert-form #{}]
    "eval" [eval-code #{}]
    "attach" [attach-cmd #{"--off" "--status" "--admit" "--ack"}]
-   "attached-eval" [attached-eval #{"--admit-confirmed" "--confirm-check"}]
+   "attached-eval" [attached-eval #{"--confirm-check"}]
    "test" [run-tests #{}]
    "verify" [verify-cmd #{"--force" "--seen"}]
    "repl-stop" [repl-stop #{}]

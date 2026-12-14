@@ -378,17 +378,26 @@
             old (when (fs/exists? f) (read-registered f))
             now (System/currentTimeMillis)
             cut (fn [s n] (when (string? s) (let [s (str/trim s)] (when (seq s) (subs s 0 (min n (count s)))))))
+            ;; a key is set when the session is new, or replaces a key whose process has gone
+            ;; (never on a session registered without one), and a process has one key only
             key? (and started? (string? key-hash) (re-matches #"[0-9a-f]{64}" key-hash) (seq procs)
-                      (or (nil? (:key-proc old)) (= key-hash (:key-hash old)) (not (proc-alive? (:key-proc old)))))
-            e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since :key-hash :key-proc])
+                      (or (nil? old)
+                          (and (string? (:key-hash old))
+                               (or (= key-hash (:key-hash old)) (not (proc-alive? (:key-proc old))))))
+                      (not-any? #(and (= (first procs) (:key-proc %)) (not= key-hash (:key-hash %)))
+                                (registered)))
+            e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since :key-hash :key-proc :last-ended-at])
                              {:v protocol-version
                               :session (str sid)
                               :root (canonical root)
                               :started-at (or (:started-at old) now)
                               :active-at now})
-                (cut harness 40) (assoc :harness (cut harness 40))
+                ;; a session's harness is the one it was registered with first
+                (and (cut harness 40) (nil? (:harness old))) (assoc :harness (cut harness 40))
                 (cut label 80) (assoc :label (cut label 80))
-                ended? (assoc :ended-at now)
+                ;; :last-ended-at stays when the session comes back: an admission given before it
+                ;; does not hold after it (formwork.attach/admitted?)
+                ended? (assoc :ended-at now :last-ended-at now)
                 (and (seq procs) (or started? (not= procs (:procs old)))) (assoc :procs (vec procs) :proc-since now)
                 (and key? (not= key-hash (:key-hash old))) (assoc :key-hash key-hash :key-proc (first procs)))]
         (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
