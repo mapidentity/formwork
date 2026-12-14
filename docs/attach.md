@@ -139,8 +139,14 @@ Then:
   obvious calls only; code can do any of this indirectly. It is not a sandbox.
 - One formwork evaluation at a time per process; a second waits up to 10 seconds, then is
   refused. Other clients are not affected.
-- **Bounds:** a deadline (30 seconds by default, at most 600), 12,000 characters of output,
-  values printed with `*print-length*` 100 and `*print-level*` 10 and cut at 3,000 characters.
+- **Bounds:**
+  - a deadline (30 seconds by default, at most 600);
+  - 12,000 characters of output;
+  - values printed with `*print-length*` 100 and `*print-level*` 10, and cut at 3,000
+    characters;
+  - at most 100 values per form;
+  - exception texts cut at 3,000 characters;
+  - at most 1 MiB kept per message from the server; a larger message ends the connection.
 - **At the deadline or the output bound** formwork interrupts its own evaluation, once, by
   nREPL's interrupt for that evaluation's id. An acknowledgement does not show that the code
   stopped. On Java 20 and later nREPL cannot stop a thread that ignores interruption; a busy
@@ -172,6 +178,8 @@ The third line relates the result to what your loader reported about the session
   then.
 
 With the live loop off (`:loop {:enabled false}`, `FORMWORK_LOOP=off`), the line is left out.
+Lines that start with `;;` are formwork's. The application's output is indented by two spaces,
+and control characters are removed from it.
 A result is an observation of one process at one moment, not verification. The five evidence
 levels of the live loop ([loop-design.md](loop-design.md)) are unchanged; an attached
 observation is not a fresh-process check.
@@ -191,6 +199,9 @@ files, your watcher or loader loads them and reports, and the next label says wh
   Neither connects.
 - A grant ends at its expiry, when you revoke it, or when the process changes or ends (at the
   next call). Attaching the same process again replaces its grant.
+- A revocation also stops a call in progress before its next form. A call waiting for its turn
+  is refused.
+- An admission ends when its session ends, also if the same session is resumed later.
 
 ## 7. What is recorded
 
@@ -218,9 +229,19 @@ processes that hold development data only. formwork does not filter values.
   tool within your decision, including against a confused model. It is not a barrier against
   an agent that sets out to evade it; restrict the agent's shell in your harness if that
   matters to you.
-- Through formwork's own interfaces, an agent's shell cannot admit itself or pose as another
-  session. `formwork attach` needs a terminal. `formwork attached-eval`, which only formwork's Pi
-  extension uses, needs a secret of the Pi process that runs the session **[tested]**.
+- formwork's own commands do not let an agent's shell simply name an admitted session or admit
+  one. `formwork attach` needs a terminal. `formwork attached-eval`, which only formwork's Pi
+  extension uses, needs a secret of the Pi process that runs the session and must be called by
+  that process **[tested]**. These are safeguards of formwork's interface, like the terminal
+  check. A process that sets out to evade them still can:
+  - edit `attach.edn`;
+  - start an agent session of its own from a subshell;
+  - start formwork's MCP server itself, which lets an admitted Claude Code session skip Claude
+    Code's per-tool prompt.
+
+  Admission through Pi's dialog is a safeguard against accidents in the same sense.
+- A project's `.mcp.json` can start formwork's MCP server with the tool switched on. Claude Code
+  asks you to approve a project's MCP servers, and the tool authorizes nothing by itself.
 - **Other local users** can reach a loopback nREPL port as well; that is nREPL's exposure, with
   or without formwork. formwork refuses a listening socket owned by another user.
 - Threat model and decisions: [nrepl-design.md](nrepl-design.md) R0 and R9. Reviews:

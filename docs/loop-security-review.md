@@ -125,3 +125,45 @@ no build output, cache or experiment trace is tracked. The license is MIT throug
 `formwork-report` is part of it and has no dependencies. The example patches contain short
 context excerpts of two MIT-licensed projects, named with their licenses in
 examples/loop/README.md.
+
+## Attached evaluation (2026-12-14, branch `nrepl-attach`)
+
+A reviewer that had not written the code reviewed attached evaluation. It covered
+`formwork.nrepl`, `formwork.endpoint`, `formwork.attach`, `formwork.attached` and their parts in
+the command line, the MCP server, the registry and the Pi extension. The reference was the
+decision record and threat model of [nrepl-design.md](nrepl-design.md) (R0, R9). It considered
+these attackers:
+- a malicious or confused model;
+- a malicious repository;
+- another local user;
+- a hostile application or server;
+- races around restarts and reused ports or pids;
+- a second agent session.
+
+It ran its own servers and scripts in a copy, against a scratch state directory. It found no way
+past the operating-system identity checks: a call reaches only the granted process, and formwork
+interrupts and closes only its own sessions **[tested by the reviewer]**. Each finding below was
+then fixed with a regression test **[tested]**.
+
+| # | finding | severity | what was done | test |
+|---|---|---|---|---|
+| 1 | a hostile server could exceed the bounds: many large strings in one message (600 MB of memory), thousands of values for one form (a 15 MB result), whole exception texts | medium | 1 MiB kept per message, 1,000 replies per request, 100 values per form, 64 statuses, exception texts cut to 3,000 characters | `values-exceptions-and-messages-are-bounded` |
+| 2 | formwork's own commands let a shell make up a Pi session with its own key and admit it with `--admit-confirmed`, or put a key on a Claude Code session | medium | keys only on new sessions (or replacing a dead process's), one key per process; the caller must be the key's process; a session keeps its first harness; `attached-eval` refuses unless the user switched the tool on. Documented as safeguards of the interface, not a barrier: a same-user process can still edit formwork's files | `the-command-line-serves-only-the-pi-extension`; from inside Pi, all three ways refused |
+| 3 | two first callers could each create the per-process lock file and both hold "the" lock | medium-low | the lock file is created in place, never renamed over | `the-lock-holds-when-two-create-it` |
+| 4 | a revocation could be lost to a concurrent change of the store, and did not stop a call in progress | medium-low | the store changes under a lock; revocation removes grants by id; the grant and the admission are read again in the lock and before each form | `a-revocation-stops-the-next-form` |
+| 5 | an admission outlived the session's end when the same session id came back | medium-low | the registry keeps the last end; an admission older than it does not count | `admission` |
+| 6 | the "may still run" marker failed open when the state directory was not private | low | nothing is sent unless the lock and the marker can be had | `without-a-private-state-directory-nothing-is-sent` |
+| 7 | Pi's "yes" could admit a grant other than the one the dialog showed | low | the dialog's grant id is sent back; another grant admits nothing | `admission` |
+| 8 | text from the application, the server or reports reached the agent and the attach screen unsanitized | low | control characters removed everywhere; the application's output indented so no line reads like formwork's | `application-text-cannot-pose-as-formworks` |
+| — | notes | — | the outcome text no longer understates Babashka's interrupts; `--port` is parsed; the session records are read only from private files and kept when the server does not answer; the design's superseded passages are marked | — |
+
+**What is left, by design.** A process of the same user can get around attached evaluation in
+several ways:
+- connect to the nREPL port itself;
+- edit formwork's files;
+- drive a terminal;
+- start an agent session of its own in a subshell;
+- start formwork's MCP server itself, so that an admitted Claude Code session skips Claude
+  Code's per-tool prompt.
+
+[attach.md](attach.md) says so.

@@ -160,6 +160,41 @@ weakened.
   about 40 ms for a delayed acknowledgement **[measured]**.
 - **Policy 6 of the second review** (following restarts) is not built: D11 deferred it.
 
+**After the independent review of 2026-12-14** ([loop-security-review.md](loop-security-review.md),
+"Attached evaluation"):
+- **Bounds.** Every limit is now per message and per request, not only per value:
+  - 1 MiB kept per message;
+  - 1,000 replies per request;
+  - 100 values per form;
+  - 64 statuses;
+  - exception texts cut like values.
+- **formwork's own commands.**
+  - A key is set only on a new session, or in place of one whose process has gone, and a
+    process has one key.
+  - `formwork attached-eval` must be called by the process that registered the key.
+  - A session's harness is the one it was first registered with.
+  - The command refuses unless the user switched the tool on.
+  - Pi's "yes" names the grant the dialog showed.
+- **Store and lock.**
+  - The lock file is created in place, never renamed over.
+  - The grant store changes under a lock, and revocation removes grants by id.
+  - The grant and the admission are read again inside the lock and before each form, so a
+    revocation stops the next form.
+- **Admission** ends with the session's end, also when the same session id comes back
+  (`:last-ended-at` in the registry).
+- **Fail closed.** Without a private state directory, nothing is sent: no lock, no marker.
+- **Text.** Text from the application, the server or a report is shown without control
+  characters. The application's output is indented, so that no line of it reads like
+  formwork's.
+- **Remaining, by design:** a process of the same user can still get around formwork:
+  - by editing its files;
+  - by starting a session of its own in a subshell;
+  - or, for an admitted Claude Code session, by starting formwork's MCP server itself to skip
+    Claude Code's per-tool prompt.
+
+  Unbalanced delimiters are repaired before evaluation, as in `clj_eval`, and the label says
+  so.
+
 ## R1. What was reassessed, and what changes
 
 Part I is the reassessment of 2026-12-14 against formwork 0.4.0 as released. It is what the
@@ -569,6 +604,7 @@ It names:
   loop.
 
 The operation itself (the code's hash and its first 500 characters) is in the evaluation log.
+(Superseded by D14: the log holds no code; R0a.)
 "After its load of" lists that runtime's latest load reports for the session's current
 revisions, from Step 0's state, which needs no evaluation. It tells the agent whether the
 observation came after its change loaded, which is the question of step 9.
@@ -742,7 +778,7 @@ next. Nothing reaches `main` without review.
 **Limitations of the design as proposed:**
 - It is not a sandbox. Credentials and data that a result prints reach the model's provider.
 - Identity is verified on Linux only. On macOS a grant holds for one process, on the server's
-  word.
+  word. (Superseded: macOS is verified by a targeted `lsof`, tested in CI; R0a.)
 - Processes of the same user, and agents with shell access, can bypass every check formwork
   makes.
 - A deadline does not stop a busy loop: not in a JVM started without
