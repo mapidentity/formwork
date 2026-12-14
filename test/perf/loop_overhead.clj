@@ -12,6 +12,10 @@
             [cheshire.core :as json]
             [clojure.string :as str]))
 
+(when (some-> (first *command-line-args*) (str/starts-with? "-"))
+  (println "Usage: bb test/perf/loop_overhead.clj [RESULT.md]   (from the repository root)")
+  (System/exit 0))
+
 (def launcher (str (fs/absolutize "bin/formwork")))
 ;; FORMWORK_BASELINE=<a checkout without the loop>: one more row, that checkout's launcher
 (def baseline (some-> (System/getenv "FORMWORK_BASELINE") not-empty (fs/path "bin" "formwork") fs/absolutize str))
