@@ -4,7 +4,7 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## 0.4.0 — 2026-12-13
+## 0.4.0 — 2026-12-14
 
 The live loop, Step 0, experimental ([docs/loop-design.md](docs/loop-design.md)): the first step
 towards bringing coding agents into Clojure's live development loop. Where no process of a
