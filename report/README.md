@@ -19,22 +19,22 @@ later on Java 11 or later, and for Babashka.
 
 The library is distributed only as a git dependency on formwork's repository, at formwork's
 release tags. It has no releases, registry or version numbers of its own: the library of
-formwork 0.4.1 is the one at tag `v0.4.1`.
+formwork 0.5.0 is the one at tag `v0.5.0`.
 
 ```clojure
 ;; deps.edn: in the alias you develop with, never in :deps
 {:aliases
  {:dev {:extra-deps {io.github.mapidentity/formwork-report
                      {:git/url "https://github.com/mapidentity/formwork.git"
-                      :git/tag "v0.4.1"
-                      :git/sha "cbb0d19"
+                      :git/tag "v0.5.0"
+                      :git/sha "1a97fc9"
                       :deps/root "report"}}}}}
 ```
 
 - **`:git/sha`** is required: the Clojure CLI and Babashka refuse a `:git/tag` alone ("coord
-  with missing sha"). It is the first 7 characters of the commit the tag names: `cbb0d19` for
-  `v0.4.1`. Each release's notes give its value, and you can look it up yourself: `git ls-remote https://github.com/mapidentity/formwork.git
-  'refs/tags/v0.4.1^{}'`. The tools check that the tag names that commit.
+  with missing sha"). It is the first 7 characters of the commit the tag names: `1a97fc9` for
+  `v0.5.0`. Each release's notes give its value, and you can look it up yourself: `git ls-remote https://github.com/mapidentity/formwork.git
+  'refs/tags/v0.5.0^{}'`. The tools check that the tag names that commit.
 - **`:git/url`** is needed because the library's name is not the repository's.
 - **`:deps/root "report"`** puts only this directory's `src` on your classpath: none of
   formwork's own code, its adapters, tests or tools. The library has no dependencies.
@@ -241,7 +241,7 @@ changed. With `FORMWORK_REPORT=off`, nothing is written or attempted.
   Babashka 1.13.231). No dependencies. Linux and macOS; without POSIX file permissions (Windows)
   it writes nothing.
 - **Three things have versions, and only one decides compatibility:**
-  - the **formwork release** (`v0.4.1`): the tag you depend on, and `version` here;
+  - the **formwork release** (`v0.5.0`): the tag you depend on, and `version` here;
   - the **library's API**: the functions above. Experimental, like the whole live loop: a later
     release may change them, and its changelog says so;
   - the **loop protocol** (`:v 1` in every line, [loop-protocol.md](../docs/loop-protocol.md)):

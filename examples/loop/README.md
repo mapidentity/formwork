@@ -20,7 +20,7 @@ Nothing listed as substituted was validated by these runs.
 ## The library dependency
 
 The patches add formwork-report to the project's `:dev` alias as the git dependency of
-formwork 0.4.1 (`:git/tag "v0.4.1" :git/sha "cbb0d19"`, `:deps/root "report"`;
+formwork 0.5.0 (`:git/tag "v0.5.0" :git/sha "1a97fc9"`, `:deps/root "report"`;
 [report/README.md](../../report/README.md#add-it-for-development-only)). The project resolves
 it with its other dependencies the first time `clojure -M:dev` runs. To use a formwork checkout
 next to the project instead (as the runs of 2026-12-13 did, with `{:local/root
@@ -42,7 +42,7 @@ The patch is against commit 78d75fc and is not proposed upstream.
 
 | File | Change |
 |---|---|
-| `deps.edn` | the `:dev` alias adds formwork-report, the git dependency of formwork 0.4.1 |
+| `deps.edn` | the `:dev` alias adds formwork-report, the git dependency of formwork 0.5.0 |
 | `dev/dev/watcher.clj` | `report/watching!` when the watcher starts; `report/load!` around the per-file load in `load-one!`; `report/batch` around one reload |
 | `dev/dev/editor.clj` | a `"point"` message: the path confined by `resolve-src` as for `"open"`; with more than one agent session (`report/sessions`) a `"choose-session"` answer, else `report/pointed!`, with `:to` when the developer chose |
 | `static/dev/inspector.js` | Shift+click in inspect mode sends `"point"` instead of `"open"`; a small chooser of agent sessions (harness, label, id) when the application asks |
@@ -120,7 +120,7 @@ overlay (`src/myapp/web/inspector.js`) whose click opens the source in the edito
 
 | File | Change |
 |---|---|
-| `deps.edn` | the `:dev` alias adds formwork-report, the git dependency of formwork 0.4.1 |
+| `deps.edn` | the `:dev` alias adds formwork-report, the git dependency of formwork 0.5.0 |
 | `dev/hot_reload.clj` | `report/watching!` when the file watcher starts; `report/load!` around the project's own load of a changed file (the tools.reader path for views, `load-file` for the rest), so what is recorded is exactly what the project did |
 | `dev/dev_reload.clj` | a `"point"` message: the path confined by the relay's `resolve-source-file`, as for `"open"`; with more than one agent session a `"choose-session"` answer, else `report/pointed!` |
 | `src/myapp/web/inspector.js` | in inspect mode Shift+click points instead of opening; a chooser of agent sessions |

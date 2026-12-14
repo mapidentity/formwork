@@ -9,7 +9,7 @@ index fa25740..0662c27 100644
 +                     ;; reports loads and pointers to a coding agent (formwork's live loop)
 +                     io.github.mapidentity/formwork-report
 +                     {:git/url "https://github.com/mapidentity/formwork.git"
-+                      :git/tag "v0.4.1" :git/sha "cbb0d19"
++                      :git/tag "v0.5.0" :git/sha "1a97fc9"
 +                      :deps/root "report"}
                       nrepl/nrepl {:mvn/version "1.5.1"}
                       cider/cider-nrepl {:mvn/version "0.58.0"}}}
