@@ -138,6 +138,11 @@
       (fn [_ c]
         (let [r (n/evaluate! c {:sid "s" :code "x" :deadline (dl 3000)})]
           (is (= [3000 3000] [(count (:ex r)) (count (:root-ex r))]))))))
+  (testing "so does one of many small values: every value counts, also an empty string"
+    (is (= :too-large (kind #(n/read-message (ByteArrayInputStream.
+                                              (n/encode {"a" (vec (repeat 9000 (vec (repeat 5 ""))))}))))))
+    (is (map? (n/read-message (ByteArrayInputStream. (n/encode {"a" (vec (repeat 5000 ""))}))))
+        "a list of thousands of values is still fine"))
   (testing "a message keeping more than 1 MiB in all ends the connection"
     (is (= :too-large (kind #(n/read-message (ByteArrayInputStream.
                                               (n/encode (into {} (for [i (range 8)] [(str "k" i) (apply str (repeat 200000 "a"))]))))))))))

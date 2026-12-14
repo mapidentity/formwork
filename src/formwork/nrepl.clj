@@ -31,7 +31,10 @@
   {:string-bytes (* 256 1024)     ; kept per string; the rest is read and dropped
    :skip-bytes (* 64 1024 1024)   ; dropped per message before the connection is given up
    :items 10000                   ; per list or map
-   :message-bytes (* 1024 1024)   ; kept per message (strings, keys and numbers); more ends the connection
+   :message-bytes (* 1024 1024)   ; kept per message; more ends the connection. Every value costs
+                                  ; :value-cost on top of its string's bytes, so that a message of
+                                  ; many small values (empty strings, numbers, lists) is bounded too
+   :value-cost 32
    :depth 16
    :queue 1024
    :replies 1000                  ; per request, before it is given up
@@ -75,7 +78,7 @@
   [^InputStream in n ^longs skipped lim]
   (let [keep-n (min n (:string-bytes lim))
         _ (aset skipped 1 (+ (aget skipped 1) keep-n))
-        _ (when (> (aget skipped 1) (:message-bytes lim limits)) (fail :too-large "a message too large to keep"))
+        _ (when (> (aget skipped 1) (:message-bytes lim (:message-bytes limits))) (fail :too-large "a message too large to keep"))
         bs (.readNBytes in (int keep-n))]
     (when (< (alength bs) keep-n) (fail :truncated "the connection closed inside a string"))
     (when (> n keep-n)
@@ -89,6 +92,8 @@
    strings; a map records the keys of string values that were cut under ::cut."
   [^InputStream in b depth ^longs skipped lim]
   (when (> depth (:depth lim)) (fail :too-large "nested too deeply"))
+  (aset skipped 1 (+ (aget skipped 1) (long (:value-cost lim 32))))
+  (when (> (aget skipped 1) (:message-bytes lim (:message-bytes limits))) (fail :too-large "a message too large to keep"))
   (case (int b)
     100                                 ; d
     (loop [m (transient {}) n 0 cut []]
