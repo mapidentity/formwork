@@ -524,6 +524,13 @@ times and shows its output as an annotation. At the tag, Linux, macOS and the Pi
 unit tests 66 / 445 assertions, end to end 53 / 272, the reporting library 16 / 84 in Babashka
 and on the JVM, and every git-dependency check.
 
+After the tag, one macOS run (02caa4e, a commit that changed only docs and the example patches)
+failed `test-runs-leave-no-processes`: 500 ms after formwork was sent SIGTERM, the test command's
+background child (`sleep 3013`) was still listed. The code that stops a command's processes
+(`proc.clj`) is unchanged since 0.3.0, and the test passed in every other run on both
+platforms, including the tag's and the next commit's. One failure does not say whether the
+runner was slow or the stop can race on macOS; this stays open.
+
 From GitHub, each as a new unprivileged user:
 - **Pi 1.9.1:** pinned `@v0.4.0`; an unpinned install put back at `v0.3.0` moved to 0.4.0 with
   `pi update --extensions`.
