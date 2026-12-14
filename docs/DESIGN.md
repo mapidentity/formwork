@@ -692,3 +692,31 @@ Claude Code offered the project's two MCP servers (`clojure-mcp`, `playwright`).
 disabled: Claude Code recorded that choice in the local copy's `.claude/settings.local.json`,
 and neither server ran.
 
+
+## 9. 0.5.0
+
+0.5.0 adds attached evaluation: an experimental, optional tool, off by default, with which an
+agent evaluates code in the developer's own running process ([attach.md](attach.md)). The
+decisions are in [nrepl-design.md](nrepl-design.md): R0 for the design, R0c for the owner's
+final decisions. The three security reviews are in
+[loop-security-review.md](loop-security-review.md). Nothing else in formwork changed in
+behaviour, apart from one fix: a tool's deeply nested input no longer ends the MCP server.
+
+### What stayed as it was **[measured]**
+
+The product without attached evaluation: hooks, the MCP server and `formwork doctor`. Measured
+with `test/perf/overhead.clj` and the hooks alone, against 0.4.1, alternating, on one machine:
+- **Hooks with the tool off:** within the run-to-run spread of 0.4.1's (three rounds:
+  SessionStart 93–97 ms against 94; a shell command with nothing changed 87–89 ms against
+  86–92; an edit 131–140 ms against 129–136).
+- **`formwork doctor`:** 11–15 ms slower in the release candidate. It loaded attached
+  evaluation's code to look for a grant store. It now looks for the file itself: 105–109 ms
+  against 103–105.
+- **Session start:** compared on the same generated projects, because `overhead.clj` builds its
+  projects from the tree's own sources, and 0.5.0's are larger. With each tree's own projects,
+  0.5.0 looked 30–200 ms slower when cold. On the same projects (two rounds each) the two
+  versions were within each other's spread:
+  - cold: 172–177, 1,163–1,182 and 1,085–1,209 ms (small, medium, large), against 179–186,
+    1,174–1,182 and 1,066–1,137;
+  - warm: 92, 116–117 and 529–534 ms, against 92–93, 117 and 527–529.
+- Every other operation of `overhead.clj` stayed within 10 ms of 0.4.1's spread.

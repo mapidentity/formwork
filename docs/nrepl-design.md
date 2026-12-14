@@ -1,15 +1,18 @@
 # formwork and the project's own nREPL: design
 
-Status: **decisions reviewed on 2026-12-14 (R0); implemented on branch `nrepl-attach` for 0.5.0
-(R0a: as built; user documentation in [attach.md](attach.md)), experimental and off by default,
-not published before its review.** First written 2026-12-13,
+Status: **released in 0.5.0, experimental, optional and off by default.** Decisions reviewed on
+2026-12-14 (R0), implemented (R0a: as built), reviewed twice for security, and settled for the
+release (R0c: the five remaining decisions). User documentation: [attach.md](attach.md). First
+written 2026-12-13,
 revised after two reviews that day, reassessed against the released 0.4.0 on 2026-12-14. Every
 default stays as it is: the `clj_eval` tool is off, and when it is switched on it evaluates in a
 process formwork starts.
 
 **Reading order.**
 - **R0** is the decision record of the review: what was approved, changed or deferred. **R0a**
-  records how the implementation settled what R0 left open.
+  records how the implementation settled what R0 left open. **R0b** was the readiness
+  assessment, and **R0c** records the owner's final decisions for the release; where they
+  differ, R0c holds.
 - **Part I (R1–R14)** is the reassessment against 0.4.0 as it was reviewed: what changed, the
   decisions, the minimal first version, its tests and its plan. Where it differs from R0, R0
   holds.
@@ -94,7 +97,7 @@ before the implementation and its validation have been reviewed.
 | D2 | terminal authorization | **Approved.** `formwork attach`, in a terminal, shows the project, runtime, endpoint, process identity and scope, then asks. It refuses without a terminal and has no flag that confirms for it. Repository configuration, `formwork trust`, port files, runtime reports and agent tool calls never authorize. The terminal check is a safeguard against accidents, not proof that a person typed: a process with the user's privileges can get around it. Harness commands are deferred |
 | D3 | identity | **Approved, operating system first, with a macOS condition.** Linux: the exact listening endpoint, the socket's owner, the process and its start time, the accepted connection, the working directory, and the link to the reporting runtime, checked before code is sent and again between discovery, grant, connection and evaluation. A verified listener does not vouch for later connections: each connection is checked. Headers and server answers are claims; an identity expression is never a substitute for the grant or for endpoint verification. macOS: the targeted `lsof` check is investigated first; if it cannot give the same guarantees, attached evaluation is Linux-only, and says so. The rest of formwork works on macOS as before |
 | D4 | selection | **Approved.** Step 0's root rule; one eligible, granted runtime is used; several need an explicit runtime id; never a silent choice, never a fallback to formwork's own REPL, never an unrelated runtime |
-| D5 | scope | **Changed.** Two things are kept apart: the *grant* to use one runtime of the project, and the *admission* of agent sessions to use that grant. By default no future session is admitted: the developer admits a session, or an explicit set, from the session registry. Admitting every session of the project, later ones included, is a deliberate opt-in, offered only if it stays simple and clearly worded. A grant records the project, the runtime identity, the endpoint, the admitted sessions, when, until when (seven days at most) and how. Admission never extends the grant; a session's admission ends with the session; an identity change ends the grant; revocation is explicit; nothing renews by itself |
+| D5 | scope | **Changed.** Two things are kept apart: the *grant* to use one runtime of the project, and the *admission* of agent sessions to use that grant. By default no future session is admitted: the developer admits a session, or an explicit set, from the session registry. Admitting every session of the project, later ones included, is a deliberate opt-in, offered only if it stays simple and clearly worded (*R0c: not built, and off the roadmap*). A grant records the project, the runtime identity, the endpoint, the admitted sessions, when, until when (seven days at most) and how. Admission never extends the grant; a session's admission ends with the session; an identity change ends the grant; revocation is explicit; nothing renews by itself |
 | D6 | the calling session | **Conditional.** The session must be identifiable whenever admission depends on it. `CLAUDE_CODE_SESSION_ID`, Pi's session id and any Qwen Code mechanism are tested against the registry, after a resume, `/clear`, a session switch, an extension reload, an MCP server restart, and with several agents at once. A session that cannot be identified reliably is refused, never treated as admitted. Session ids are not secrets or credentials |
 | D7 | nREPL sessions | **Approved.** One cloned session per evaluation, closed afterwards where possible; never another client's session closed or interrupted. formwork records the sessions it created so that it can clean up after a client failure, only in the same verified runtime and only those sessions; never sessions found through `ls-sessions`. What closing does not stop is documented |
 | D8 | scratch namespaces | **Approved.** One per agent session, distinct across agents and invocations. Definitions persist between evaluations. No unrelated namespace or var is ever removed. A naming convenience, never isolation |
@@ -106,8 +109,8 @@ before the implementation and its validation have been reviewed.
 | D14 | logging | **Changed.** No code and no values by default. The log keeps the runtime identity, the agent session, an evaluation id, the time, duration, outcome, interrupt or timeout, and the grant it used; no credentials, data, exception payloads or output. Bounded retention, mode 0600. More for research only as an explicit, documented opt-in. No evidence store |
 | D15 | Babashka REPLs | **Approved, subject to testing.** Supported operations and limits stated per implementation; where an interrupt cannot stop a computation, the result says so |
 | D16 | doctor | **Approved.** Before a grant: discovery files and operating-system facts only, no connection, no evaluation. `formwork attach` may negotiate the protocol after the endpoint checks. After a grant: runtimes, endpoint, scope, expiry, admitted sessions, availability, limits; no application data |
-| D17 | Pi | **Approved.** Pi's confirmation before the first attached evaluation of each interactive Pi session, unless the developer admitted that exact session in the terminal. It names the runtime: not a generic yes. Without an interactive interface, the evaluation is refused with the reason. Other harnesses: investigated, not required |
-| D18 | release | **Approved.** 0.5.0, experimental, optional, off by default; not published before review |
+| D17 | Pi | **Approved.** Pi's confirmation before the first attached evaluation of each interactive Pi session, unless the developer admitted that exact session in the terminal. It names the runtime: not a generic yes. Without an interactive interface, the evaluation is refused with the reason. Other harnesses: investigated, not required (*R0c: the dialog admits a session to an existing grant only; Claude Code and Pi are the supported harnesses*) |
+| D18 | release | **Approved.** 0.5.0, experimental, optional, off by default; not published before review. *Reviewed, decided (R0c) and published as 0.5.0.* |
 
 **Order of work** (from the review): 0.4.1; this record; operating-system identity; harness
 session identity; the client; grants and admission; the tool; the loop's context; tests; real
@@ -200,10 +203,120 @@ weakened.
   - or, for an admitted Claude Code session, by starting formwork's MCP server itself to skip
     Claude Code's per-tool prompt.
 
-  Unbalanced delimiters are repaired before evaluation, as in `clj_eval`, and the label says
-  so.
+  Unbalanced delimiters were repaired before evaluation, as in `clj_eval`, and the label said
+  so. *R0c replaced this: malformed code is refused.*
+
+## R0c. Final decisions for the 0.5.0 release (2026-12-14)
+
+The owner reviewed the implementation, its validation and the two security reviews, and approved
+it. The five decisions R0b left open were settled as follows. Each one is implemented and
+tested.
+
+1. **Pi's dialog stays (D17).**
+   - It admits one Pi session to a grant the developer already gave in a terminal. It never
+     authorizes a runtime, and terminal authorization of the runtime is unchanged.
+   - It names:
+     - the project;
+     - the runtime (id, pid, start time);
+     - the endpoint and how its identity is checked;
+     - the session;
+     - the scope: this session only, any code it sends, until the grant ends or is revoked;
+     - the expiry;
+     - that the code shares and can change the application's live state;
+     - that it can have side effects that revocation does not undo.
+
+     Test: `pis-dialog-says-what-it-admits`.
+   - Without an interactive Pi in a terminal, attached evaluation is refused; nothing skips
+     the dialog.
+   - Neither the terminal nor the dialog is proof that a person answered. Processes of the same
+     user can get around both (R9; attach.md, "Security limits").
+2. **Malformed code is refused, not repaired** (replaces R0a's repair before attached
+   evaluation).
+   - The whole submitted code is read first with formwork's reader check (Babashka's reader,
+     edamame: no read-time evaluation, tagged literals not evaluated).
+   - Code that does not read is refused with the reader's diagnostic, and none of it is sent:
+     nothing is inserted, removed, rewritten, retried or evaluated in a repaired form. A
+     malformed later form therefore runs no earlier one.
+   - The check also refuses what Clojure's reader always rejects and edamame accepts: `#?@` at
+     the top level, and an `#inst` or `#uuid` its reader would not accept (the final review's
+     D1).
+   - What is sent is each top-level form as the agent wrote it, cut out of the code by
+     position (D2: rewrite-clj's own text of a node turns `\r` into `\n`). nREPL's reader
+     still turns a carriage return in the code into a newline, for any client.
+   - Code nested so deeply that a reader exhausts its stack is refused, and no tool's input
+     ends the MCP server that way (D3).
+   - Source-file repair and the managed `clj_eval` keep their repair.
+   - Tests: `malformed-code-is-refused-before-anything-is-sent`,
+     `reading-the-code-evaluates-none-of-it`, `deep-nesting-does-not-end-the-mcp-server`.
+   - **Residual:** what depends on the process is decided there, form by form: an alias
+     (`::alias/kw`), a tagged literal the process has its own reader for (or none), and
+     compiling. Such a later form fails in the runtime after the forms before it ran
+     [tested against nREPL 1.5.1].
+3. **No opt-in for future sessions (D5).**
+   - Each agent session is admitted explicitly. New, resumed and replacement sessions are never
+     admitted because another session of the project was. A resumed Pi session in a new process
+     is admitted anew (R0a).
+   - Grants last at most seven days.
+   - The opt-in is removed from the roadmap. It may be reconsidered if development experience
+     shows a need.
+4. **A project's `.mcp.json` may register the tool.** Four things are kept apart:
+
+   | | what | who can establish it |
+   |---|---|---|
+   | 1 | the tool's registration and visibility | the user's configuration, `FORMWORK_TOOLS`, or the MCP server's arguments: a project's `.mcp.json` too (`formwork mcp --tools attached-eval`), never `.formwork.edn`, trusted or not |
+   | 2 | the harness's permission to call it | the harness (Claude Code's permission prompt or rules) |
+   | 3 | runtime authorization (the grant) | the developer, in a terminal, only |
+   | 4 | session admission | the developer, in a terminal, or in Pi's dialog for a Pi session |
+
+   Nothing a repository holds can establish 3 or 4:
+   - create a grant;
+   - admit a session;
+   - extend an expiry;
+   - skip an identity check or a confirmation;
+   - switch on restart following or lifecycle operations;
+   - loosen a refusal or a bound.
+
+   Project trust (`formwork trust`) does not change this. Tests: `a-repository-grants-nothing`,
+   `the-tool-is-off-by-default`. A server-wide permission in Claude Code (allowing every tool of
+   formwork's server) skips its per-tool prompt. It does not replace the grant or the admission.
+5. **Harnesses and platforms.**
+   - Attached evaluation is supported in Claude Code (formwork's MCP server) and Pi (formwork's
+     extension), both validated with a real model.
+   - Qwen Code passes its session id as Claude Code does, but that alone does not establish
+     that authorization behaves correctly, and it was not validated. Its sessions are refused,
+     and the MCP server offers the tool only under Claude Code (`CLAUDE_CODE_SESSION_ID`).
+     Ordinary formwork in Qwen Code is unchanged. Test: `only-the-validated-harnesses`.
+   - macOS keeps the identity checks Linux has, by other means:
+     - `lsof` of the one process and port, for the listener and for formwork's connection;
+     - `ps` for the owner;
+     - the process's start time from the JDK.
+
+     A pid reused, another process on the port, nothing listening and a restart on the same
+     port all withdraw the grant. These are tested automatically on GitHub's macOS runners.
+     macOS is described as experimental and automatically tested, not as validated in
+     interactive harness sessions. The table is in attach.md, "Platforms".
+
+**Out of scope, as R0 deferred them** (D9–D11): agent-controlled loading, lifecycle
+authorization, automatic reloading, restart following, dependency and classpath changes, and
+application resets. Obvious direct calls of these kinds, and calls that end the JVM, are
+refused, as safeguards against accidents. This is not a sandbox, and arbitrary Clojure can
+still do any of it. The project owns its loader, state, dependencies and lifecycle. Attached
+evaluation is there to investigate the application, not to take it over.
+
+**The release's own checks.**
+- A third, focused security review of these decisions found three low defects (D1–D3 in
+  loop-security-review.md), all fixed with tests: the reader check's gaps, exact form text,
+  and deep nesting.
+- `formwork doctor` and the MCP server no longer load attached evaluation's code where it is
+  not used. In 0.5.0's release candidate, `doctor` was 11–15 ms slower than 0.4.1 for that
+  reason **[measured]**.
+- The final runs with real harnesses and the local model are in examples/attach/README.md
+  ("The final runs"). The research plan's four arms are covered by
+  `the-four-arms-of-the-research-plan`.
 
 ## R0b. Readiness for 0.5.0 (2026-12-14)
+
+*Superseded by R0c and the release; kept as the assessment the owner reviewed.*
 
 **Ready for the owner's review, not for publication.** Publishing 0.5.0 is not authorized, and the
 branch is not merged into main. The version string is still 0.4.1. The CHANGELOG lists the work

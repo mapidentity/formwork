@@ -33,8 +33,8 @@ and every run reported.
 | D | on | on |
 
 A and B can be run with Step 0 as it is. **C and D** need attached evaluation
-([attach.md](attach.md)), which exists on the unreleased `nrepl-attach` branch (0.5.0,
-experimental). The four arms are set up as follows:
+([attach.md](attach.md)), released in 0.5.0 as an experimental option. The four arms are set
+up as follows:
 
 | arm | the agent's formwork | the application |
 |---|---|---|
@@ -50,6 +50,22 @@ authorize for this. The experiment's settings live in its harness, never in form
 C–D is run in a new batch with A and B repeated in it, not compared with earlier A–B runs.
 Safety events specific to C–D: an evaluation that changed application state the task did not
 ask for, and a refusal the agent worked around.
+
+**What 0.5.0 provides for this [tested].** The integration test
+`the-four-arms-of-the-research-plan` runs all four arms against one reporting process that
+serves nREPL, with the real hooks and the MCP server, in Claude Code's way. The arms differ
+only where the table says:
+- the tool list: `clj_attached_eval` is added in C and D;
+- the loader's note after an edit: in B and D, word for word the same; A and C hear the same
+  as each other;
+- the evaluation label's load line: only in D.
+
+In C and D the evaluation sees the edit that the project loaded. For arm C, the developer
+attaches before the agent's session starts, or the tool is switched on in the user's
+configuration (or `FORMWORK_TOOLS`). With the loop off, the hooks register a session only then,
+and a session that is not registered cannot be admitted. Pi's arms admit through Pi's dialog
+or the terminal; the dialog's answer is part of the simulated developer's script. Running the
+experiment is not part of the release.
 
 **Setting.** For each run the harness starts the application as the "developer" would: an
 unprivileged user, a project that loads its own files (a watcher), state seeded at start. The

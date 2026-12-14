@@ -92,9 +92,14 @@ formatter's own file. formwork never duplicates them.
           :stop :block}}                ; :block | :report | :off: a failed load at Stop
 ```
 
-`:attached-eval` (`clj_attached_eval`, [attach.md](attach.md)) is taken only from your own
-configuration (`~/.config/formwork/config.edn`), `FORMWORK_TOOLS` or `formwork mcp --tools`;
-formwork ignores it in a repository's `.formwork.edn`.
+`:attached-eval` (`clj_attached_eval`, [attach.md](attach.md)) is taken only from:
+- your own configuration (`~/.config/formwork/config.edn`);
+- `FORMWORK_TOOLS`;
+- `formwork mcp --tools`, which a project's `.mcp.json` may use to offer the tool.
+
+formwork ignores it in a repository's `.formwork.edn`, trusted or not. Switching the tool on
+authorizes nothing: the developer still attaches the process and admits each session in a
+terminal ([attach.md](attach.md)). The MCP server offers the tool only under Claude Code.
 
 Configuration keys may still change before 1.0. A change is listed in the
 [changelog](../CHANGELOG.md).

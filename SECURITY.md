@@ -82,23 +82,38 @@ developer pointed at into `~/.cache/formwork/loop/`. The design is in
   provider's, unless it runs locally. Share development data only.
 - The review of 2026-12-13 and the release review: [docs/loop-security-review.md](docs/loop-security-review.md).
 
-## Attached evaluation (experimental, unreleased)
+## Attached evaluation (experimental, since 0.5.0)
 
 `clj_attached_eval` runs an agent's code in a process the developer started, through its nREPL
 ([docs/attach.md](docs/attach.md); threat model in [docs/nrepl-design.md](docs/nrepl-design.md)
 R9). In short:
 - **Nothing in a repository authorizes it.** Configuration, trust, port files, reports and
-  tool calls do not count. A repository's `.formwork.edn` cannot even switch the tool on. The
-  developer attaches a process in a terminal and admits each agent session, for at most seven
-  days, without renewal. Pi sessions can also be admitted through Pi's own dialog, which
-  defaults to No.
+  tool calls do not count. A project's `.mcp.json` may register the tool, which only makes it
+  visible; its `.formwork.edn` cannot switch it on.
+  - The developer authorizes a process in a terminal, for at most seven days, without renewal.
+  - The developer admits each agent session there. A Pi session can also be admitted in Pi's
+    dialog (it defaults to No), but only to a grant the developer already gave.
+  - Sessions are never admitted because another one was.
+  - A server-wide MCP permission in Claude Code skips the harness's per-tool prompt, not
+    formwork's grant or admission.
+- **Supported harnesses:** Claude Code and Pi; other harnesses' sessions are refused.
+- **The code is read before anything is sent:** malformed code is refused, never repaired, so
+  what runs is what the agent wrote. The reading evaluates nothing (`#=` included). What
+  depends on the process (aliases, other tagged literals, compiling) is decided there, form by
+  form: such a later form fails after the earlier ones ran.
 - **Identity comes from the operating system**, before every call: the granted process (pid
   and start time) must hold the loopback listening socket and the server side of formwork's
-  connection. A change withdraws the grant. Linux and macOS only.
+  connection. A change withdraws the grant. Linux, and macOS (tested automatically in CI, not in
+  interactive sessions on a Mac); other systems are refused.
 - **formwork is not a sandbox.** The code has the process's full rights; the refusal of obvious
   loading, lifecycle and exit calls is a textual check. A process of the same user, an agent's
-  unrestricted shell included, can connect to the nREPL port itself or edit formwork's files.
-  The terminal check is not proof of a person.
+  unrestricted shell included, can connect to the nREPL port itself, edit formwork's files or
+  drive a terminal of its own. The terminal check and Pi's dialog are safeguards against
+  accidents and a confused model. They are not proof of a person, and not a barrier against
+  deliberate evasion.
+- **Not read-only, and nothing is undone:** revoking stops later evaluations, not the effects of
+  earlier ones. An interrupted or timed-out evaluation may still be running. formwork never
+  ends, signals or restarts the developer's process.
 - **What leaves the machine:** results go to the agent's model provider. formwork's log holds
   metadata only (no code, values or output), 0600.
 

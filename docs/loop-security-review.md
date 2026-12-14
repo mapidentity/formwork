@@ -187,3 +187,23 @@ reviewer's reproductions were run again against the fixed code:
 
 Driving a terminal of its own (for example with `script`) still lets a same-user process pass the
 terminal check. That is the D2 bar, the same as `formwork attach`'s, and attach.md says so.
+
+**A third, focused review, of the 0.5.0 decisions** (R0c in [nrepl-design.md](nrepl-design.md),
+by another reviewer, on the code before the release). It covered:
+- the refusal of malformed code, including that reading evaluates nothing;
+- harness gating on both paths;
+- text injected into Pi's dialog;
+- what a repository can control;
+- the hooks' check whether to register sessions.
+
+It also reran the earlier reproductions: self-admission, re-keying, the flood of empty values
+and the lock race. All of them held. It found no release-blocking defect and three low ones,
+each fixed with a regression test **[tested]**:
+
+| item | what the reviewer showed | what was done | test or run |
+|---|---|---|---|
+| D1 | some later forms pass formwork's reader check and fail in the runtime's reader, so the forms before them ran: `#?@` at the top level, an invalid `#inst`, an unknown alias or tag | refused before anything is sent: top-level `#?@`, and an `#inst` or `#uuid` its reader would not accept. Aliases, other tags and compiling depend on the process and are decided there; attach.md says so | `malformed-code-is-refused-before-anything-is-sent`; against nREPL 1.5.1: `#?@`, `#inst` and `#uuid` refused with no marker written; an alias and an unknown tag fail after the earlier form ran, as documented |
+| D2 | a carriage return inside a string was sent as a newline (rewrite-clj's text of a node) | each form is cut out of the code by position, exactly as written. nREPL's reader itself still reads a carriage return in code as a newline, with any client (nREPL 1.8.0 and Babashka's server checked) | `malformed-code-is-refused-before-anything-is-sent` ("each form exactly as written") |
+| D3 | 100,000 nested `[` exhausted the reader's stack and ended formwork's MCP server, with every tool (also before 0.5.0, through the managed `clj_eval`) | refused as nested too deeply; the MCP server answers any tool's stack overflow as that tool's failure and goes on | `deep-nesting-does-not-end-the-mcp-server` |
+| note | a registry entry first noted without a harness (hook settings older than 0.4.0) takes the harness the next registration names | kept: it gains nothing without the harness's own session identity (Claude Code's session id with its process as an ancestor, or the Pi process's key) | — |
+| note | the MCP server offers the tool when its own command line names it, even if the project's `.formwork.edn` leaves it off | kept: the tool list is a choice of visibility, not of authority | — |
