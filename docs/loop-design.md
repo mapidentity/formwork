@@ -509,12 +509,20 @@ variation of the load itself (the 40 KB row is faster with `load!`: noise, not a
 
 | suite | what | size |
 |---|---|---|
-| `test/formwork/loop_test.clj` | formwork's reader and rules with the library running in the test process | 33 tests, 173 assertions |
+| `test/formwork/loop_test.clj` | formwork's reader and rules with the library running in the test process | 35 tests, 176 assertions |
 | `report/test/formwork/report_test.clj`, `stale_test.clj` | the library alone, in Babashka and on the JVM; the stale-definition fixture | 16 tests, 84 assertions, each |
 | `test/report_dependency.clj` | the library resolved as a git dependency (tag and SHA, `:deps/root`) on the JVM and in Babashka without Java | 12 checks |
 | `test/formwork/loop_integration_test.clj` | a stand-in watcher process (`test/loop/watcher.clj`, using the library) and the real launcher's hooks | 6 tests, 45 assertions |
 | `test/pi/extension_test.mjs`, scenario `live-loop` | the Pi extension through Pi's extension API, with the stand-in watcher | 1 scenario |
-| everything | what existing users get, plus the above | `bb test` 64 tests / 442 assertions in all; `bb test:integration` 53 / 270 |
+| everything | what existing users get, plus the above | `bb test` 66 tests / 445 assertions in all; `bb test:integration` 53 / 270 |
+
+The integration tests need the stand-in watcher to report within the 2-second wait. CI's first
+run of the release candidate failed there on Linux, and that was a defect, not slowness: a repair
+that the watcher loaded before the hook recorded it was never credited (loop-security-review.md,
+M1). On this machine (24 CPUs) with 40 busy processes the old code failed 3 runs of 3, the fixed
+code passed 14 of 15 (the failing run's text was not kept); with 60 busy processes the fixed code passed 5 of 6, the sixth being the
+designed answer when a load takes longer than the wait ("not reported yet; you are told when it
+does") **[measured]**.
 
 Two release checks beyond the suites **[tested]**: the same session of hooks against v0.3.0 and
 0.4.0 on copies of one project without the library gives byte-identical output at every step
