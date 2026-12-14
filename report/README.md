@@ -27,14 +27,13 @@ formwork 0.4.0 is the one at tag `v0.4.0`.
  {:dev {:extra-deps {io.github.mapidentity/formwork-report
                      {:git/url "https://github.com/mapidentity/formwork.git"
                       :git/tag "v0.4.0"
-                      :git/sha "SHA"
+                      :git/sha "f501162"
                       :deps/root "report"}}}}}
 ```
 
 - **`:git/sha`** is required: the Clojure CLI and Babashka refuse a `:git/tag` alone ("coord
-  with missing sha"). Use the first 7 characters of the commit the tag names. The release notes
-  of each release give the exact value (on GitHub and in `docs/releases/` on the main branch),
-  and you can look it up yourself: `git ls-remote https://github.com/mapidentity/formwork.git
+  with missing sha"). It is the first 7 characters of the commit the tag names: `f501162` for
+  `v0.4.0`. Each release's notes give its value, and you can look it up yourself: `git ls-remote https://github.com/mapidentity/formwork.git
   'refs/tags/v0.4.0^{}'`. The tools check that the tag names that commit.
 - **`:git/url`** is needed because the library's name is not the repository's.
 - **`:deps/root "report"`** puts only this directory's `src` on your classpath: none of

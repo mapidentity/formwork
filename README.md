@@ -201,7 +201,7 @@ see it. It is a git dependency at formwork's release tag, with no package of its
  {:dev {:extra-deps {io.github.mapidentity/formwork-report
                      {:git/url "https://github.com/mapidentity/formwork.git"
                       :git/tag "v0.4.0"
-                      :git/sha "SHA"      ; the 7 characters given in the v0.4.0 release notes
+                      :git/sha "f501162"
                       :deps/root "report"}}}}}
 ```
 
