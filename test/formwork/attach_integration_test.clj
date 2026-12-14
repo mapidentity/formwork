@@ -96,7 +96,8 @@
     (grant! srv ["agent-1"])
     (testing "identity: the listening socket is the server's, and not this process's"
       (is (:ok? (endpoint/listener (:pid srv) (:port srv))))
-      (is (= :another-process (:reason (endpoint/listener (.pid (java.lang.ProcessHandle/current)) (:port srv))))))
+      ;; Linux sees who holds it; macOS's targeted lsof only that this process does not
+      (is (#{:another-process :not-held} (:reason (endpoint/listener (.pid (java.lang.ProcessHandle/current)) (:port srv))))))
     (let [g (first (attach/grants))
           median (fn [f] (let [ts (sort (for [_ (range 7)] (let [t (System/nanoTime)] (f) (/ (- (System/nanoTime) t) 1e6))))]
                            (format "%.1f" (nth ts 3))))]

@@ -326,3 +326,12 @@
       (loop/register! "elsewhere" *root* {:harness "claude-code" :procs [{:pid 1 :start "x"}] :started? true})
       (with-redefs [attach/env-session-ids (constantly ["elsewhere"])]
         (is (str/includes? (:error (attach/identify-session {:via-env? true})) "not registered"))))))
+
+(deftest the-label-relates-the-loader-reports
+  (with-redefs [loop/assess (fn [_ _] [{:path (str *root* "/src/a.clj") :state :unknown :restarted? true :runtime {:runtime "r1"}}
+                                       {:path (str *root* "/src/b.clj") :state :loaded :runtime {:runtime "r1"} :event {:at 0}}
+                                       {:path (str *root* "/src/c.clj") :state :loaded :runtime {:runtime "r2"} :event {:at 0}}])]
+    (let [l (#'attached/load-line *root* "s" "r1")]
+      (is (str/includes? l "your edit of src/a.clj predates this process's start"))
+      (is (str/includes? l "after its load of src/b.clj"))
+      (is (not (str/includes? l "c.clj")) "another runtime's reports are not this one's"))))

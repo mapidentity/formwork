@@ -172,7 +172,9 @@
                                (:loaded :verified) (str "after its load of " (rel (:path c)) " (your edit, loaded " (attach/clock (get-in c [:event :at] 0)) ")")
                                :failed (str "its load of your " (rel (:path c)) " FAILED (" (attach/clock (get-in c [:event :at] 0)) "): the process runs the earlier definitions")
                                :pending (str "your edit of " (rel (:path c)) " is not loaded there yet")
-                               (str (rel (:path c)) ": no report from this process about your edit"))))))))
+                               (if (:restarted? c)
+                                 (str "your edit of " (rel (:path c)) " predates this process's start: it was loaded then, or not; no report says which")
+                                 (str (rel (:path c)) ": no report from this process about your edit")))))))))
 
 (defn- label [{:keys [g d who ns eval-id started ms load cut interrupt]}]
   (str ";; observed in the developer's process: runtime " (:runtime g)
