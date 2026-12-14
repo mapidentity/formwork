@@ -200,6 +200,28 @@
       (Thread/sleep 500)
       (is (empty? (left script 3013 3014))))))
 
+(deftest a-process-started-while-formwork-stops-is-stopped-too
+  ;; Listing the descendants and then stopping them (babashka.process's destroy-tree, used up to
+  ;; 0.4.0) let a child forked in between outlive its stopped parent, reparented to pid 1 and no
+  ;; longer listed. With this command, 7 of 8 such stops left 2–6 sleeps on Linux; two stops
+  ;; per run make a miss unlikely. A stop between the two forks of the test above is the same race.
+  (let [script (str "i=0; while [ $i -lt 5000 ]; do sleep 3015 & i=$((i+1)); "
+                    "[ $i -eq 20 ] && : > forking; j=0; while [ $j -lt 200 ]; do j=$((j+1)); done; done; wait")]
+    (try
+      (doseq [run ["forking-1" "forking-2"]]
+        (let [dir (project! run (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))
+              proc (p/process {:dir dir :out :string :err :out :env (env)} launcher "verify" "--force")]
+          (loop [n 0] (when (and (< n 400) (not (fs/exists? (fs/path dir "forking")))) (Thread/sleep 10) (recur (inc n))))
+          (is (fs/exists? (fs/path dir "forking")) "the command is starting processes")
+          (stop! proc)   ; while it forks
+          @proc
+          (Thread/sleep 500)
+          (let [l (left script 3015)]
+            (is (empty? l) (str run ": nothing it started is left; left: " (vec (take 3 l)) " of " (count l))))))
+      (finally
+        (run! #(.destroyForcibly ^java.lang.ProcessHandle %)
+              (processes (fn [cl] (or (str/ends-with? cl (str "-c " script)) (re-find #"(^|/)sleep 3015$" cl)))))))))
+
 (deftest flooding-test-output
   (let [dir (project! "flood" (assoc bb-project ".formwork.edn"
                                      "{:test {:command [\"sh\" \"-c\" \"yes 'a line of output' | head -c 30000000; echo; echo 'Ran 1 tests containing 1 assertions.'; echo '1 failures, 0 errors.'; exit 1\"]}}\n"))
