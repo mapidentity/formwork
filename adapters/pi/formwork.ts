@@ -42,6 +42,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,18 @@ const sessionOf = (ctx: SessionCtx): string[] => {
 };
 // How the live loop's session registry names this session to the project's tools: the harness,
 // and the session's name when it has one (`pi --name`).
+// This Pi process's secret for attached evaluation (clj_attached_eval). formwork registers its
+// hash with the session when the session starts, and `formwork attached-eval` serves only calls
+// that carry the secret: session ids are no secret, so without it a command the agent runs could
+// pose as an admitted session, or answer Pi's dialog for itself. Kept on globalThis, so that
+// /reload, which loads this file again in the same process, keeps it.
+const KEY_SLOT = Symbol.for("formwork.attached-eval.key");
+const processKey = (): string => {
+	const g = globalThis as unknown as Record<symbol, string | undefined>;
+	return (g[KEY_SLOT] ??= randomBytes(32).toString("hex"));
+};
+const KEY_HASH = createHash("sha256").update(processKey()).digest("hex");
+
 const registryArgs = (ctx: SessionCtx): string[] => {
 	let name: string | undefined;
 	try {
@@ -154,7 +167,7 @@ const registryArgs = (ctx: SessionCtx): string[] => {
 	} catch {
 		name = undefined;
 	}
-	return ["--harness", "pi", ...(name ? ["--label", name] : [])];
+	return ["--harness", "pi", "--key-hash", KEY_HASH, ...(name ? ["--label", name] : [])];
 };
 // The hook event's session_id field, when Pi gives the session an id.
 const sessionField = (ctx: SessionCtx): { session_id?: string } => {
@@ -455,6 +468,10 @@ export default function (pi: ExtensionAPI) {
 	// formwork decides; this asks Pi's user once per session when the developer has not admitted
 	// the session in the terminal, and refuses without a dialog (print and RPC modes).
 	if (TOOLS.has("attached-eval")) {
+		const ADMIT = "Yes, allow this Pi session";
+		// sessions whose user answered No: not asked again (until the developer admits the session
+		// in a terminal, after which formwork no longer asks for a dialog)
+		const declined = new Set<string>();
 		pi.registerTool({
 			name: "clj_attached_eval",
 			label: "clj attached eval",
@@ -473,10 +490,15 @@ export default function (pi: ExtensionAPI) {
 					return { content: text("Not evaluated: Pi did not give this session an id, so formwork cannot tell whether it is admitted."), details: {}, isError: true };
 				}
 				const seconds = Math.min(Math.max(params.timeout ?? 30, 1), 600);
-				const args = ["attached-eval", ...session, "--harness", "pi", "--timeout", String(seconds), "--json",
+				const args = ["attached-eval", ...session, "--timeout", String(seconds), "--json",
 					...(params.ns ? ["--ns", params.ns] : []), ...(params.runtime ? ["--to", params.runtime] : [])];
 				const run = async (extra: string[]) => {
-					const r = await formwork([...args, ...extra], ctx.cwd, { input: params.code, timeoutMs: (seconds + 40) * 1000, signal, json: true });
+					const r = await formwork([...args, ...extra], ctx.cwd, {
+						input: JSON.stringify({ code: params.code, key: processKey() }),
+						timeoutMs: (seconds + 40) * 1000,
+						signal,
+						json: true,
+					});
 					try {
 						return JSON.parse(r.out) as { status?: string; text?: string; confirm?: { title: string; message: string } };
 					} catch {
@@ -485,8 +507,23 @@ export default function (pi: ExtensionAPI) {
 				};
 				let r = await run(ctx.hasUI ? ["--confirm-check"] : []);
 				if (r.status === "confirm" && r.confirm) {
-					const yes = await ctx.ui.confirm(r.confirm.title, r.confirm.message);
-					if (!yes) return { content: text("Not evaluated: the user declined in Pi's dialog."), details: {}, isError: true };
+					if (declined.has(session[1])) {
+						return {
+							content: text("Not evaluated: Pi's user declined attached evaluation for this session, and is not asked again. Work from the source; the developer can still admit this session in a terminal (`formwork attach --admit`)."),
+							details: {},
+							isError: true,
+						};
+					}
+					// "No" first, so that a stray Enter does not admit the session
+					const choice = await ctx.ui.select(`${r.confirm.title}\n${r.confirm.message}`, ["No", ADMIT], { blockedKind: "permission" });
+					if (choice !== ADMIT) {
+						declined.add(session[1]);
+						return {
+							content: text("Not evaluated: Pi's user declined attached evaluation for this session. Do not try again; work from the source, or ask the user."),
+							details: {},
+							isError: true,
+						};
+					}
 					r = await run(["--admit-confirmed"]);
 				}
 				return { content: text(r.text || "(no output)"), details: { status: r.status }, isError: r.status !== "ok" };

@@ -352,6 +352,12 @@
         (if (and p start) (recur p (conj acc {:pid (.pid p) :start start})) acc)))
     (catch Exception _ [])))
 
+(defn- proc-alive?
+  "Does the process {:pid :start} (as `ancestry` gives it) still run?"
+  [{:keys [pid start]}]
+  (try (= start (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .info .startInstant (.orElse nil) str))
+       (catch Exception _ false)))
+
 (defn register!
   "Notes that session `sid` is active now at `root`: {:harness :label} as known; `ended?` marks
    it ended (a session that comes back, resumed, is active again). Never fails.
@@ -359,15 +365,22 @@
    `procs` (from `ancestry`, in a hook) records the harness process that runs the session, so
    that an MCP server, which learns its session id once at start, can tell whether that id is
    still its harness's current session (formwork.attach/identify-session): :proc-since is when
-   the session started, or was resumed, in that process (`started?`: a SessionStart)."
-  [sid root {:keys [harness label ended? procs started?]}]
+   the session started, or was resumed, in that process (`started?`: a SessionStart).
+
+   `key-hash` (Pi, at a SessionStart): the SHA-256 of a secret that formwork's Pi extension holds
+   for its process; `formwork attached-eval` serves only callers that know it. It is not replaced
+   while the process that set it (:key-proc) still runs, so a command started from inside that
+   process cannot put a key of its own in its place."
+  [sid root {:keys [harness label ended? procs started? key-hash]}]
   (try
     (when (and sid (private? (dir) true) (private-dir! (sessions-dir)))
       (let [f (registry-file sid)
             old (when (fs/exists? f) (read-registered f))
             now (System/currentTimeMillis)
             cut (fn [s n] (when (string? s) (let [s (str/trim s)] (when (seq s) (subs s 0 (min n (count s)))))))
-            e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since])
+            key? (and started? (string? key-hash) (re-matches #"[0-9a-f]{64}" key-hash) (seq procs)
+                      (or (nil? (:key-proc old)) (= key-hash (:key-hash old)) (not (proc-alive? (:key-proc old)))))
+            e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since :key-hash :key-proc])
                              {:v protocol-version
                               :session (str sid)
                               :root (canonical root)
@@ -376,7 +389,8 @@
                 (cut harness 40) (assoc :harness (cut harness 40))
                 (cut label 80) (assoc :label (cut label 80))
                 ended? (assoc :ended-at now)
-                (and (seq procs) (or started? (not= procs (:procs old)))) (assoc :procs (vec procs) :proc-since now))]
+                (and (seq procs) (or started? (not= procs (:procs old)))) (assoc :procs (vec procs) :proc-since now)
+                (and key? (not= key-hash (:key-hash old))) (assoc :key-hash key-hash :key-proc (first procs)))]
         (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
           (write-private! f (pr-str e)))))
     (catch Exception _ nil))

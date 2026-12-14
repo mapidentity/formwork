@@ -210,7 +210,8 @@ Common options: --project DIR (default: nearest project root above the current d
                           {:harness (:harness opts)
                            :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))
                            :procs ((loop-fn 'ancestry))
-                           :started? (::session-start opts)})))
+                           :started? (::session-start opts)
+                           :key-hash (:key-hash opts)})))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -444,11 +445,13 @@ Common options: --project DIR (default: nearest project root above the current d
       {:status :ok :text (str/join "\n" ((requiring-resolve 'formwork.attach/status-lines) root))})))
 
 (defn attached-eval
-  "`formwork attached-eval`: evaluates in the attached process for an agent session
-   (formwork.attached). Used by the Pi extension; agents use the clj_attached_eval tool."
-  [[code] opts]
-  (let [code (or code (slurp *in*))
-        who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :harness (:harness opts)})]
+  "`formwork attached-eval`: evaluates in the attached process for formwork's Pi extension, which
+   sends {\"code\": …, \"key\": …} on stdin: the key is its process's secret, whose hash it
+   registered with the session (formwork.attach/identify-session). Agents use the
+   clj_attached_eval tool."
+  [_ opts]
+  (let [{:keys [code key]} (try (json/parse-string (slurp *in*) true) (catch Exception _ nil))
+        who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :key key})]
     ((requiring-resolve 'formwork.attached/run) (loop-root opts) code who
      {:ns (:ns opts) :runtime (:to opts) :timeout (:timeout opts)
       :admit-confirmed (:admit-confirmed opts) :confirm-check (:confirm-check opts)})))

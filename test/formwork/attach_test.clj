@@ -168,6 +168,31 @@
           (is (= :pi-confirm (get-in (first (attach/grants)) [:sessions "pi-1" :via])))
           (is (= :completed (:outcome (attached/run *root* "(+ 1 2)" pi {:confirm-check true}))) "asked once per session"))))))
 
+(deftest the-command-line-serves-only-the-pi-extension
+  ;; session ids are no secret: `formwork attached-eval` needs the Pi process's key, whose hash
+  ;; the extension registered when the session started
+  (let [start! (fn [sid procs secret]
+                 (loop/register! sid *root* {:harness "pi" :procs procs :started? true :key-hash (attach/sha256-hex secret)}))
+        mine (loop/ancestry)
+        gone [{:pid 2147483646 :start "2000-01-01T00:00:00Z"}]]
+    (start! "pi-k" mine "secret-1")
+    (is (= {:session "pi-k" :harness "pi"} (select-keys (attach/identify-session {:session "pi-k" :key "secret-1"}) [:session :harness])))
+    (is (str/includes? (:error (attach/identify-session {:session "pi-k"})) "does not come from the session's own Pi extension"))
+    (is (:error (attach/identify-session {:session "pi-k" :key "secret-2"})))
+    (testing "not replaced while the process that registered it runs"
+      (start! "pi-k" mine "secret-2")
+      (is (:error (attach/identify-session {:session "pi-k" :key "secret-2"})))
+      (is (nil? (:error (attach/identify-session {:session "pi-k" :key "secret-1"})))))
+    (testing "replaced by a new process once that one has gone (Pi resumed the session)"
+      (start! "pi-r" gone "old")
+      (start! "pi-r" mine "new")
+      (is (nil? (:error (attach/identify-session {:session "pi-r" :key "new"})))))
+    (testing "only at a session start, and not for another harness's session"
+      (loop/register! "pi-r" *root* {:harness "pi" :procs mine :key-hash (attach/sha256-hex "later")})
+      (is (:error (attach/identify-session {:session "pi-r" :key "later"})))
+      (session! "cc-k" "claude-code")
+      (is (:error (attach/identify-session {:session "cc-k" :key "anything"}))))))
+
 (deftest a-changed-process-withdraws-the-grant
   (with-fake echo
     (fn [srv]

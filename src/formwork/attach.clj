@@ -95,6 +95,10 @@
   (let [d (.digest (java.security.MessageDigest/getInstance "SHA-1") (.getBytes s "UTF-8"))]
     (apply str (map #(format "%02x" (bit-and % 0xff)) d))))
 
+(defn sha256-hex [^String s]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) d))))
+
 (defn clock
   "HH:mm:ss of a millisecond time (or an ISO instant string), local time."
   [t]
@@ -172,18 +176,24 @@
      {:session sid :harness h :label l} or {:error text}.
 
    Pi passes its session id with each call (`--session`), from Pi's own session manager, so it is
-   always the current one. An MCP server learns its session from the harness's environment at
+   always the current one; and its process's secret (`key`), whose hash formwork's Pi extension
+   registered with the session when it started (formwork.loop/register!). Session ids are no
+   secret: without the key, a command an agent runs could pose as any session. An MCP server learns its session from the harness's environment at
    start (CLAUDE_CODE_SESSION_ID, QWEN_CODE_SESSION_ID), which stays the same after /clear or a
    session switch. So that id is used only when the session registry shows it belongs to the
    harness process that started this server (its parent, recorded by formwork's hooks) and is
    the latest session of that process; otherwise the call is refused."
-  [{:keys [session harness via-env?]}]
+  [{:keys [session key via-env?]}]
   (if-not via-env?
     (let [e (some-> session registry-entry)]
       (cond (nil? session) {:error "the agent session is unknown"}
             (nil? e) {:error (str "session " (subs session 0 (min 8 (count session))) " is not in formwork's session registry (formwork's hooks register it when the session starts)")}
+            (not (and (string? key) (string? (:key-hash e))
+                      (java.security.MessageDigest/isEqual (.getBytes (sha256-hex key) "UTF-8") (.getBytes ^String (:key-hash e) "UTF-8"))))
+            {:error (str "this call does not come from the session's own Pi extension, or the session is open in a second Pi process"
+                         " (`formwork attached-eval` serves formwork's Pi extension; agents use the clj_attached_eval tool)")}
             (integer? (:ended-at e)) {:error "this agent session has ended"}
-            :else {:session session :harness (or harness (:harness e)) :label (:label e)}))
+            :else {:session session :harness (:harness e) :label (:label e)}))
     (let [ids (env-session-ids)
           parent (parent-proc)
           regs (loop/registered)
