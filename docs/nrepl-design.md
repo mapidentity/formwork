@@ -186,9 +186,17 @@ weakened.
 - **Text.** Text from the application, the server or a report is shown without control
   characters. The application's output is indented, so that no line of it reads like
   formwork's.
+- **After a second review of the fixes:**
+  - every decoded value counts toward the message budget;
+  - `formwork attached-eval` serves a Pi process only when Pi's input is a terminal (the D2 bar);
+  - a key replaced after its process has gone ends the admission;
+  - an admission older than the session's registry entry does not count;
+  - the grant store counts only in a private directory;
+  - the registry changes under a lock;
+  - sessions are registered for attached evaluation also with the live loop off.
 - **Remaining, by design:** a process of the same user can still get around formwork:
   - by editing its files;
-  - by starting a session of its own in a subshell;
+  - by driving a terminal of its own and registering a session of its own;
   - or, for an admitted Claude Code session, by starting formwork's MCP server itself to skip
     Claude Code's per-tool prompt.
 
@@ -205,7 +213,8 @@ What stands:
 - **Implemented and tested** (unit, end-to-end and Pi suites; CI on Linux, macOS and Pi):
   - D1–D4, D6–D8, D12–D17, and D5 without the future-sessions opt-in;
   - the obvious-call refusals of D9 and D10;
-  - the 8 findings of the independent review, fixed with regression tests.
+  - the 8 findings of the independent review, and what a second review of the fixes found,
+    fixed with regression tests.
 - **Tested against real servers:** nREPL 1.5.1 with cider-nrepl 0.58.0, nREPL 1.8.0 and Babashka's
   server, on Linux by hand and in CI, and on macOS in CI.
 - **Tested with real harnesses and a real model:** Claude Code 2.1.346 and Pi 1.9.1, with the

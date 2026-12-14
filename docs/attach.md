@@ -28,6 +28,7 @@ after you have attached that process in a terminal and admitted the agent's sess
   accepts it only as a small regular file of digits that is not a symbolic link and is not
   tracked by git.
 - Linux or macOS. Only Babashka is required; formwork brings its own nREPL client.
+- For Pi: Pi running in a terminal (its interactive mode).
 
 Tested against nREPL 1.5.1 (with cider-nrepl 0.58.0), nREPL 1.8.0 and Babashka's nREPL server
 **[tested]**. Ordinary formwork needs none of this, and without nREPL nothing changes.
@@ -96,12 +97,13 @@ never admitted automatically.
 - **In Pi:** the first time a session that is not admitted calls the tool, Pi asks you, with
   "No" preselected. "Yes, allow this Pi session" admits that session for the rest of the grant.
   "No" holds for that session: the agent is told not to try again and you are not asked again.
-  Pi without a dialog (print or RPC mode) refuses; admit such sessions in the terminal.
+  formwork serves Pi only while Pi runs in a terminal: in print or RPC mode, attached
+  evaluation is refused.
 - **Claude Code** also asks you before each tool call, unless you allowed the tool in its
   permissions. That is its own permission system, on top of formwork's admission.
 
 A session's admission ends when the session ends. A new session after `/clear` or `/new` is a
-different session. Claude Code's MCP server keeps the session it was started for, so after
+different session. A Pi session resumed in a new Pi process is admitted anew. Claude Code's MCP server keeps the session it was started for, so after
 `/clear` or a session switch formwork refuses until you reconnect it (`/mcp`, then Reconnect).
 
 ## 4. What happens at each call
@@ -205,7 +207,8 @@ files, your watcher or loader loads them and reports, and the next label says wh
 
 ## 7. What is recorded
 
-- `~/.config/formwork/attach.edn` (0600): the grants. Each holds the project, the runtime and its
+- `~/.config/formwork/attach.edn` (0600, in a directory only you can read and write: formwork
+  ignores the file elsewhere): the grants. Each holds the project, the runtime and its
   process (pid, start time, command, working directory), the endpoint and its port file, the
   platform, the nREPL version, when and how it was granted, its expiry and the admitted
   sessions (when, and how: terminal or Pi's dialog).
@@ -229,17 +232,21 @@ processes that hold development data only. formwork does not filter values.
   tool within your decision, including against a confused model. It is not a barrier against
   an agent that sets out to evade it; restrict the agent's shell in your harness if that
   matters to you.
-- formwork's own commands do not let an agent's shell simply name an admitted session or admit
-  one. `formwork attach` needs a terminal. `formwork attached-eval`, which only formwork's Pi
-  extension uses, needs a secret of the Pi process that runs the session and must be called by
-  that process **[tested]**. These are safeguards of formwork's interface, like the terminal
-  check. A process that sets out to evade them still can:
+- formwork's own commands do not let an agent's shell name an admitted session, or admit a
+  session it makes up **[tested]**:
+  - `formwork attach` needs a terminal;
+  - `formwork attached-eval` serves only formwork's Pi extension. It needs a secret of the Pi
+    process that runs the session, and must be called by that process. It serves a Pi process
+    only when Pi's input is a terminal: a command an agent runs has none.
+
+  These safeguards are at the level of the terminal check: they hold against accidents and a
+  confused model, not against evasion. A process that sets out to evade them still can:
+  - drive a terminal of its own and register a session of its own;
   - edit `attach.edn`;
-  - start an agent session of its own from a subshell;
   - start formwork's MCP server itself, which lets an admitted Claude Code session skip Claude
     Code's per-tool prompt.
 
-  Admission through Pi's dialog is a safeguard against accidents in the same sense.
+  Admission through Pi's dialog is a safeguard in the same sense.
 - A project's `.mcp.json` can start formwork's MCP server with the tool switched on. Claude Code
   asks you to approve a project's MCP servers, and the tool authorizes nothing by itself.
 - **Other local users** can reach a loopback nREPL port as well; that is nREPL's exposure, with
@@ -257,11 +264,14 @@ processes that hold development data only. formwork does not filter values.
 
 ## Performance [measured]
 
-Linux, medians:
-- one call of one form against Babashka's server: 18–20 ms;
-- the same call: 26 ms on nREPL 1.8.0, 131 ms on nREPL 1.5.1 with cider-nrepl;
+Medians:
+- one call of one form, on Linux:
+  - 16–20 ms against Babashka's server;
+  - 26 ms on nREPL 1.8.0;
+  - 132 ms on nREPL 1.5.1 with cider-nrepl;
+- the same call on macOS in CI: 36 ms, or 197 ms with cider-nrepl;
 - each extra form: about 8 ms;
-- the identity check: about 4 ms (macOS CI: about 14 ms).
+- the identity check: 2–4 ms on Linux, 8–15 ms on macOS in CI.
 
 With the tool off, formwork's hooks take the same time as in 0.4.1.
 
@@ -276,5 +286,9 @@ With the tool off, formwork's hooks take the same time as in 0.4.1.
 | the attached process changed … the grant is withdrawn | the process restarted or its port changed: attach again |
 | this MCP server was started for an earlier session | Claude Code: `/mcp`, then Reconnect |
 | another formwork evaluation in this process did not finish within 10 s | try again later; formwork evaluates one call at a time per process |
+| formwork's state directory … is not private | `chmod 700` that directory: nothing is evaluated without it |
+| Could not write …/attach.edn (its directory must be private) | `chmod 700 ~/.config/formwork` |
+| Pi is not running in a terminal | run Pi interactively, in a terminal |
+| this call does not come from the session's own Pi extension, or the session is open in a second Pi process | close the session's other Pi process. A `FORMWORK_BB` wrapper must `exec` Babashka |
 | an earlier evaluation … may still be running | check the process, then `formwork attach --ack` |
 | attached evaluation is not available on (your system) | Linux and macOS only |

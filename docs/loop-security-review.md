@@ -167,3 +167,23 @@ several ways:
   Code's per-tool prompt.
 
 [attach.md](attach.md) says so.
+
+**A second review, of the fixes** (the same day, by another reviewer that had not written the
+code). It confirmed findings 3, 4 and 7 closed. It showed that three were not fully closed, and
+found a regression. Each item below was then fixed with a regression test **[tested]**, and the
+reviewer's reproductions were run again against the fixed code:
+
+| item | what the reviewer showed | what was done | test or run |
+|---|---|---|---|
+| 1, again | the budget counted only kept string bytes: one message of 5,000 lists of 10,000 empty strings took the client to 1.59 GB | every decoded value costs 32 bytes of the 1 MiB budget | `values-exceptions-and-messages-are-bounded`; the reviewer's message is now refused after 66 ms, peak 114 MB (71 MB at start) |
+| 2, again | one shell could still register a session of its own with its own key and admit it through `--admit-confirmed`, because the key's process was then the shell; a caller's own `--tools` switched the tool on; a shell could re-key an admitted session whose Pi had died | `attached-eval` serves a Pi process only when its input is a terminal (Linux: /proc; macOS: `lsof` of that one descriptor), which a command an agent runs does not have; the switch is read without the caller's `--tools`; a key replaced after its process has gone counts as the session's end | `the-command-line-serves-only-the-pi-extension`, `reading-a-terminal`; the reviewer's three scripts now refused |
+| 5, again | the registry's cleanup forgets an ended session after two hours; noted again, the session got its old admission back | an admission older than the session's registry entry does not count | `a-session-the-registry-noted-again-is-admitted-anew` |
+| 8, again | harness names, a grant's project in Pi's dialog, Unicode line separators and bidirectional controls were not cleaned | cleaned | `application-text-cannot-pose-as-formworks` |
+| regression | a Pi session first noted without a key could never get one (as when the loop's directory came later) | a key is taken on any new registry entry; it is replaced only at a SessionStart | `the-command-line-serves-only-the-pi-extension` |
+| low | `attach --off` failed in a directory that was not private, where the grants were still honoured | the grant store counts only in a private directory, as it is written | `the-grant-store-counts-only-in-a-private-directory` |
+| low | `attach --admit` reported success when the store could not be written; the lock's refusal message did not name a directory that was not private | both corrected; also, a session whose admission ended can be admitted again (it was not offered) | `admitting-again-a-session-whose-admission-ended`; `without-a-private-state-directory-nothing-is-sent` |
+| read | the registry was written without a lock, so an end could be lost to a concurrent hook | the registry changes under a lock (waited for at most 2 s) | — |
+| found while fixing | with the live loop switched off, hooks registered no session, so attached evaluation could identify none | sessions are registered where attached evaluation is switched on, or a grant store exists | `attached-evaluation-registers-sessions-without-the-live-loop` |
+
+Driving a terminal of its own (for example with `script`) still lets a same-user process pass the
+terminal check. That is the D2 bar, the same as `formwork attach`'s, and attach.md says so.
