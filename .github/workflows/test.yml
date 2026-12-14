@@ -33,10 +33,15 @@ jobs:
           bash "$RUNNER_TEMP/install-clojure" --prefix "$HOME/.local"
       - run: bb --version && clj-kondo --version && clojure --version && java -version 2>&1 | head -1 && uname -a
       - name: Formatter libraries for the tests
-        # a download from Clojars: tried a second time after a pause, as a failed download says
-        # nothing about formwork
+        # downloads (the Clojure tools, then cljfmt and zprint from Clojars): up to three tries, as
+        # a failed download says nothing about formwork; the output goes to an annotation
         shell: bash
-        run: bb test:setup || { sleep 30; bb test:setup; }
+        run: |
+          for pause in 0 30 120; do
+            sleep "$pause"
+            bb test:setup 2>&1 | tee -a setup.log && exit 0
+          done
+          exit 1
       - name: Unit tests
         shell: bash
         run: bb test 2>&1 | tee unit.log; exit "${PIPESTATUS[0]}"
@@ -52,6 +57,10 @@ jobs:
         if: failure()
         shell: bash
         run: |
+          if [ -f setup.log ] && grep -q -E "could not|rror|xception" setup.log; then
+            msg=$(tail -n 60 setup.log | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=${{ matrix.os }} setup.log::$msg"
+          fi
           for f in unit.log e2e.log report.log; do
             [ -f "$f" ] || continue
             msg=$(grep -E -A8 "^(FAIL|ERROR) in|^Ran [0-9]+ tests|Exception|----- Error|^  FAIL" "$f" | head -120 \
