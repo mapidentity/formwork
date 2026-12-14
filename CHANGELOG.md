@@ -14,10 +14,13 @@ A maintenance release.
   stops a test or REPL command when it times out, when the agent's harness ends formwork, and
   when the command is left running. Before, a process started between the listing of the
   command's processes and their end could keep running, adopted by init. This explains the macOS
-  CI failure after the 0.4.0 tag. formwork now stops the whole tree before ending it, and on
-  Linux kills a process that would otherwise ignore or postpone SIGTERM
+  CI failure after the 0.4.0 tag. formwork now freezes the whole tree before ending it. On
+  Linux it kills a process that would otherwise ignore or postpone SIGTERM. A small helper
+  shell resumes the frozen processes even if formwork itself is killed half-way, so none stays
+  stopped for good
   ([docs/DESIGN.md](docs/DESIGN.md#after-040-stopping-a-command-while-it-starts-processes-tested)).
-  Stopping takes 12–100 ms (1 to 1,000 processes), against one listing before.
+  Stopping takes 6–90 ms (1 to 1,000 processes), against one listing before. Repeated runs on
+  Linux and macOS found no leak; that does not prove that none can happen.
 - The process-cleanup test now waits for the processes it checks, and watches only its own.
 
 ### Changed for existing users

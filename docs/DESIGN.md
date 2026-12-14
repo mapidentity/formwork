@@ -582,7 +582,7 @@ The macOS failure had two parts.
   On Linux the 0.4.0 test itself never failed: 0 of 40 runs under 48 busy processes on 24 CPUs.
   Load widens the window but does not cause the leak.
 
-**The fix** (d7704db, a8bf381) stops the tree before ending it:
+**The fix** (d7704db, a8bf381, and the guardian below) stops the tree before ending it:
 1. SIGSTOP to the root. formwork waits until it is stopped.
 2. It lists the descendants and stops each new one, until a listing finds none: a stopped
    process starts nothing. This phase is bounded by 2 s.
@@ -605,14 +605,46 @@ found`), so there every process gets SIGTERM.
 | GitHub `macos-latest`, the same | at least 8 stops left 1 process | 15 of 15 runs passed |
 
 The GitHub runs come from a temporary workflow on a branch since deleted; the annotation that
-carries their output is cut at 4,096 characters, hence "at least". Stopping now takes longer
-than one listing **[measured, Linux, idle]**:
+carries their output is cut at 4,096 characters, hence "at least". These runs make leaks of this
+kind much less likely; they do not show that none can happen.
 
-| children | time |
+**The review before the release** (2026-12-14) went through the cases below. It found one defect,
+introduced by the fix: a formwork killed while it held the tree frozen left it frozen for good.
+A process that handles SIGTERM, a JVM or a shell with a trap, waits for the SIGCONT that formwork
+was about to send. That took a harness sending SIGKILL a few milliseconds after SIGTERM: in 24
+runs with SIGKILL 0 to 55 ms after SIGTERM, 4 left processes stopped, all at 0 or 5 ms
+**[tested]**; with 0.4.0's code, none did. Now the stops go through a *guardian*: a small shell
+that formwork starts for each stop. It stops the processes formwork names on its input and, when
+that input ends, continues all of them. The input ends when formwork is done, when it fails, and
+when it is killed, since the pipe closes with it. The guardian ignores SIGHUP, SIGINT, SIGTERM
+and SIGPIPE. After this change, 0 of 48 such runs left anything stopped. The 8 runs killed within
+5 ms left the processes running, because formwork died before it could end them, as when it is
+killed before any stop. `formwork-killed-while-stopping-leaves-nothing-frozen` pauses formwork
+once the tree is frozen, kills it then, and fails when the guardian does not continue the tree.
+
+| case | what happens |
 |---|---|
-| 1 | 12 ms |
-| 100 | 33 ms |
-| 1,000 | 100 ms |
+| a process started while the tree is being stopped | frozen with the rest: listing repeats until nothing new appears. A process started after the last listing by a shutdown handler (a JVM shutdown hook, a shell's trap) is not stopped |
+| a process that ignores or blocks SIGTERM | Linux: SIGKILL, so it runs no shutdown handler. macOS: SIGTERM only, as in 0.4.0, so a process that ignores it keeps running |
+| a process that does not stop | the freeze waits 2 s at most (a process in uninterruptible sleep stops only when it leaves it), then ends what it found |
+| a process that ends while it is examined | every read of `/proc` or `ps` is guarded, and ended processes are skipped |
+| a reused process id | SIGTERM and SIGKILL go through `ProcessHandle`, which checks the start time. SIGSTOP and SIGCONT are sent by number: a process that ended and whose id was reused within the milliseconds between a listing and the signal would be stopped and continued, not ended. Not observed |
+| a signal that cannot be sent | `kill` goes on with the other ids. If no guardian can be started, the stop is 0.4.0's `destroy-tree` |
+| an exception, an interrupted thread | the guardian's input is closed in a `finally`, so the tree is continued |
+| formwork killed half-way | nothing stays frozen (above). What formwork had not yet ended keeps running. A SIGKILL to formwork's whole process group ends the tree with it, except a member that moved to another group, which stays frozen |
+| JVM shutdown hooks | they run: a JVM started by `run` and stopped at its deadline ran its hook **[tested]**. JVMs and Babashka neither block nor ignore SIGTERM (checked in `/proc`) |
+| the time it takes | the freeze is bounded by 2 s, and the wait for the guardian by 2 s more. **[measured, Linux, idle]** 6 ms for 1 process, 15 ms for 100, 90 ms for 1,000. Under load (36 busy processes), 0 of 40 stops of a forking command left a process |
+| whose processes | only the process `run` started and its descendants. formwork's own REPL daemon is stopped separately. Nothing here, nor any other code path, signals a process formwork did not start |
+
+**Linux and macOS differ** in three ways:
+- **Signal masks.** Linux shows them in `/proc`, so a process that blocks or ignores SIGTERM gets
+  SIGKILL. macOS's `ps` has no such columns (`ps: sigignore: keyword not found`), so every
+  process gets SIGTERM.
+- **SIGTERM to a stopped process.** On Linux it ends a stopped process whose action is the
+  default at once. On macOS it stays pending until SIGCONT. Both are covered by the final
+  SIGCONT.
+- **Stop state.** On Linux it is read from `/proc/<pid>/stat`, on macOS from `ps`, which costs a
+  process per check.
 
 A process that ignores SIGTERM ends with exit 137 (SIGKILL), others with 143.
 
