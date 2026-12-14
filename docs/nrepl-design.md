@@ -222,8 +222,9 @@ What stands:
   was run ([examples/attach](../examples/attach/README.md)).
 - **Measured** (medians):
   - one call of one form, on Linux: 16–26 ms (about 132 ms with cider-nrepl);
-  - one call of one form, on macOS in CI: 36 ms (197 ms with cider-nrepl);
-  - the identity check: 2–4 ms on Linux, 8–15 ms on macOS in CI;
+  - one call of one form, on macOS in CI: 36–106 ms (197–271 ms with cider-nrepl), over three
+    runs on GitHub's shared machines;
+  - the identity check: 2–4 ms on Linux, 8–21 ms on macOS in CI;
   - the hooks with the tool off: unchanged from 0.4.1.
 
 Open before a release:

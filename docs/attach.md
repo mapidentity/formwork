@@ -269,9 +269,10 @@ Medians:
   - 16–20 ms against Babashka's server;
   - 26 ms on nREPL 1.8.0;
   - 132 ms on nREPL 1.5.1 with cider-nrepl;
-- the same call on macOS in CI: 36 ms, or 197 ms with cider-nrepl;
+- the same call on macOS in CI: 36–106 ms, or 197–271 ms with cider-nrepl, over three runs on
+  GitHub's shared machines;
 - each extra form: about 8 ms;
-- the identity check: 2–4 ms on Linux, 8–15 ms on macOS in CI.
+- the identity check: 2–4 ms on Linux, 8–21 ms on macOS in CI.
 
 With the tool off, formwork's hooks take the same time as in 0.4.1.
 
