@@ -341,17 +341,33 @@
       (vec (keep read-registered (fs/glob d "*.edn")))
       [])))
 
+(defn ancestry
+  "This process's parent, grandparent and great-grandparent: [{:pid :start}], start times as
+   ISO-8601 strings (only processes whose start time can be read)."
+  []
+  (try
+    (loop [ph (java.lang.ProcessHandle/current) acc []]
+      (let [p (when (< (count acc) 3) (some-> ph .parent (.orElse nil)))
+            start (some-> p .info .startInstant (.orElse nil) str)]
+        (if (and p start) (recur p (conj acc {:pid (.pid p) :start start})) acc)))
+    (catch Exception _ [])))
+
 (defn register!
   "Notes that session `sid` is active now at `root`: {:harness :label} as known; `ended?` marks
-   it ended (a session that comes back, resumed, is active again). Never fails."
-  [sid root {:keys [harness label ended?]}]
+   it ended (a session that comes back, resumed, is active again). Never fails.
+
+   `procs` (from `ancestry`, in a hook) records the harness process that runs the session, so
+   that an MCP server, which learns its session id once at start, can tell whether that id is
+   still its harness's current session (formwork.attach/identify-session): :proc-since is when
+   the session started, or was resumed, in that process (`started?`: a SessionStart)."
+  [sid root {:keys [harness label ended? procs started?]}]
   (try
     (when (and sid (private? (dir) true) (private-dir! (sessions-dir)))
       (let [f (registry-file sid)
             old (when (fs/exists? f) (read-registered f))
             now (System/currentTimeMillis)
             cut (fn [s n] (when (string? s) (let [s (str/trim s)] (when (seq s) (subs s 0 (min n (count s)))))))
-            e (cond-> (merge (select-keys old [:harness :label :started-at])
+            e (cond-> (merge (select-keys old [:harness :label :started-at :procs :proc-since])
                              {:v protocol-version
                               :session (str sid)
                               :root (canonical root)
@@ -359,7 +375,8 @@
                               :active-at now})
                 (cut harness 40) (assoc :harness (cut harness 40))
                 (cut label 80) (assoc :label (cut label 80))
-                ended? (assoc :ended-at now))]
+                ended? (assoc :ended-at now)
+                (and (seq procs) (or started? (not= procs (:procs old)))) (assoc :procs (vec procs) :proc-since now))]
         (when-not (and ended? (nil? old))      ; an end is noted only for a session we know
           (write-private! f (pr-str e)))))
     (catch Exception _ nil))

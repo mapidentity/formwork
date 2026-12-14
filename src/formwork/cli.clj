@@ -200,7 +200,9 @@ Common options: --project DIR (default: nearest project root above the current d
   (when (and (:session opts) (loop-present?) (:enabled (loop-settings (loop-root opts) opts)))
     ((loop-fn 'register!) (:session opts) (loop-root opts)
                           {:harness (:harness opts)
-                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))})))
+                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))
+                           :procs ((loop-fn 'ancestry))
+                           :started? (::session-start opts)})))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -1012,7 +1014,7 @@ Common options: --project DIR (default: nearest project root above the current d
       (case event-name
         "SessionStart" (do (project/snapshot! root)
                            (when (loop-present?) ((loop-fn 'cleanup!) (loop-root opts)))
-                           (register-session! opts)
+                           (register-session! (assoc opts ::session-start true))
                            (when-let [notices (seq (session-notices root opts))]
                              {:systemMessage (str/join "\n" notices)}))
         ("PostToolUse" "PostToolUseFailure")
