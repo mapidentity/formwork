@@ -1,14 +1,16 @@
 # formwork and the project's own nREPL: design
 
-Status: **proposed; reassessed against the released 0.4.0 on 2026-12-14** (first written
-2026-12-13 and revised after two reviews that day). Attaching is not implemented and is not part
-of 0.4.x. Nothing of it is built before the decisions of R2 have been reviewed. Every default
-stays as it is: the `clj_eval` tool is off, and when it is switched on it evaluates in a process
-formwork starts.
+Status: **decisions reviewed on 2026-12-14 (R0); implementation authorized for 0.5.0,
+experimental and off by default, not published before its review.** First written 2026-12-13,
+revised after two reviews that day, reassessed against the released 0.4.0 on 2026-12-14. Every
+default stays as it is: the `clj_eval` tool is off, and when it is switched on it evaluates in a
+process formwork starts.
 
 **Reading order.**
-- **Part I (R1–R14)** is the reassessment against 0.4.0: what changed, the decisions to review,
-  the minimal first version, its tests and its plan.
+- **R0** is the decision record of the review: what was approved, changed or deferred.
+- **Part I (R1–R14)** is the reassessment against 0.4.0 as it was reviewed: what changed, the
+  decisions, the minimal first version, its tests and its plan. Where it differs from R0, R0
+  holds.
 - **Part II** (from "Lessons" on) is the revision of 2026-12-13, kept as the detailed reference.
   Where Part I changes it, Part II says so in place.
 
@@ -78,6 +80,39 @@ about the second. Nothing here changes the first: the managed REPL keeps its aut
 whose benefit was measured there (Appendix B). Earlier revisions of this document mixed the two:
 the evidence for reloading came from the worker, the reasons against it from the developer's REPL.
 
+## R0. Decision record (review of 2026-12-14)
+
+The review accepted the reassessment with the changes below. Where R0 and R2–R14 differ, R0
+holds. The target is formwork 0.5.0: experimental, optional, off by default, and not published
+before the implementation and its validation have been reviewed.
+
+| # | decision | as adopted |
+|---|---|---|
+| D1 | a separate tool | **Approved.** `clj_attached_eval` is a separate, optional tool. `clj_eval` keeps meaning formwork's own REPL. The two share parsing, result formatting and the limits, but not the ownership or stopping of the process. A per-tool permission given for `clj_eval` does not cover `clj_attached_eval`; a server-wide rule (`mcp__formwork__*`) covers both. formwork's own grant is required whatever the harness allows. No further tools without a concrete need |
+| D2 | terminal authorization | **Approved.** `formwork attach`, in a terminal, shows the project, runtime, endpoint, process identity and scope, then asks. It refuses without a terminal and has no flag that confirms for it. Repository configuration, `formwork trust`, port files, runtime reports and agent tool calls never authorize. The terminal check is a safeguard against accidents, not proof that a person typed: a process with the user's privileges can get around it. Harness commands are deferred |
+| D3 | identity | **Approved, operating system first, with a macOS condition.** Linux: the exact listening endpoint, the socket's owner, the process and its start time, the accepted connection, the working directory, and the link to the reporting runtime, checked before code is sent and again between discovery, grant, connection and evaluation. A verified listener does not vouch for later connections: each connection is checked. Headers and server answers are claims; an identity expression is never a substitute for the grant or for endpoint verification. macOS: the targeted `lsof` check is investigated first; if it cannot give the same guarantees, attached evaluation is Linux-only, and says so. The rest of formwork works on macOS as before |
+| D4 | selection | **Approved.** Step 0's root rule; one eligible, granted runtime is used; several need an explicit runtime id; never a silent choice, never a fallback to formwork's own REPL, never an unrelated runtime |
+| D5 | scope | **Changed.** Two things are kept apart: the *grant* to use one runtime of the project, and the *admission* of agent sessions to use that grant. By default no future session is admitted: the developer admits a session, or an explicit set, from the session registry. Admitting every session of the project, later ones included, is a deliberate opt-in, offered only if it stays simple and clearly worded. A grant records the project, the runtime identity, the endpoint, the admitted sessions, when, until when (seven days at most) and how. Admission never extends the grant; a session's admission ends with the session; an identity change ends the grant; revocation is explicit; nothing renews by itself |
+| D6 | the calling session | **Conditional.** The session must be identifiable whenever admission depends on it. `CLAUDE_CODE_SESSION_ID`, Pi's session id and any Qwen Code mechanism are tested against the registry, after a resume, `/clear`, a session switch, an extension reload, an MCP server restart, and with several agents at once. A session that cannot be identified reliably is refused, never treated as admitted. Session ids are not secrets or credentials |
+| D7 | nREPL sessions | **Approved.** One cloned session per evaluation, closed afterwards where possible; never another client's session closed or interrupted. formwork records the sessions it created so that it can clean up after a client failure, only in the same verified runtime and only those sessions; never sessions found through `ls-sessions`. What closing does not stop is documented |
+| D8 | scratch namespaces | **Approved.** One per agent session, distinct across agents and invocations. Definitions persist between evaluations. No unrelated namespace or var is ever removed. A naming convenience, never isolation |
+| D9 | agent loading | **Deferred.** Only the no-loading policy. Obvious direct loading forms are refused, as a safeguard, not as enforcement. The project owns loading, reload order, lifecycle, state and dependencies |
+| D10 | lifecycle authorization | **Deferred.** No separate authorization in 0.5.0. Obvious direct calls that reset components, refresh or reload namespaces, change dependencies or the classpath, stop or restart the application, or end the JVM are refused, best effort |
+| D11 | restart following | **Deferred.** A restart needs a new grant; nothing moves to a new process |
+| D12 | concurrency | **Approved, with a rule for uncertain outcomes.** formwork's evaluations against one runtime are serialized, with a bounded wait; others' are not managed. After an evaluation whose end is not known (*unconfirmed*, *connection lost*), formwork refuses further evaluations in that runtime until the developer acknowledges it, or until formwork can establish that its own evaluation has ended. Releasing the lock does not mean the runtime is idle. Nothing is retried |
+| D13 | visibility | **Approved.** Off by default; enabling the tool authorizes no endpoint. Without a usable grant: a short "no runtime is attached", which does not invite a search |
+| D14 | logging | **Changed.** No code and no values by default. The log keeps the runtime identity, the agent session, an evaluation id, the time, duration, outcome, interrupt or timeout, and the grant it used; no credentials, data, exception payloads or output. Bounded retention, mode 0600. More for research only as an explicit, documented opt-in. No evidence store |
+| D15 | Babashka REPLs | **Approved, subject to testing.** Supported operations and limits stated per implementation; where an interrupt cannot stop a computation, the result says so |
+| D16 | doctor | **Approved.** Before a grant: discovery files and operating-system facts only, no connection, no evaluation. `formwork attach` may negotiate the protocol after the endpoint checks. After a grant: runtimes, endpoint, scope, expiry, admitted sessions, availability, limits; no application data |
+| D17 | Pi | **Approved.** Pi's confirmation before the first attached evaluation of each interactive Pi session, unless the developer admitted that exact session in the terminal. It names the runtime: not a generic yes. Without an interactive interface, the evaluation is refused with the reason. Other harnesses: investigated, not required |
+| D18 | release | **Approved.** 0.5.0, experimental, optional, off by default; not published before review |
+
+**Order of work** (from the review): 0.4.1; this record; operating-system identity; harness
+session identity; the client; grants and admission; the tool; the loop's context; tests; real
+servers; the slice; an independent security review; fixes; measurements; documentation; a
+readiness assessment. If endpoint identity, session identity or authorization cannot be
+established as required, the affected capability is not built: the policy is not weakened.
+
 ## R1. What was reassessed, and what changes
 
 Part I is the reassessment of 2026-12-14 against formwork 0.4.0 as released. It is what the
@@ -140,6 +175,9 @@ detailed reference; where Part I changes it, Part II says so in place.
   reload.
 
 ## R2. Decision table
+
+*(The proposal as reviewed. The decisions taken are in R0: D5 and D14 were changed there, and
+D3, D6 and D12 got conditions.)*
 
 "Developer" means the decision needs the developer's input. The others are implementation
 details, recorded here so that the review can see them. Old numbers refer to Part II §11.
