@@ -102,19 +102,16 @@
       (recur (running left)))))
 
 (defn- holding-term
-  "Those of `pids` on which SIGTERM would not act now: they ignore it, or block it (every
-   thread does). From /proc on Linux, `ps` elsewhere."
+  "Those of `pids` on which SIGTERM would not act now: they ignore it, or every thread blocks
+   it. Known on Linux (/proc) only: macOS's ps reports no such masks."
   [pids]
   (let [held? #(bit-test (Long/parseUnsignedLong % 16) 14)]   ; SIGTERM, 15
-    (set (if (fs/exists? "/proc/self/status")
+    (set (when (fs/exists? "/proc/self/status")
            (filter #(try (or (held? (field (read-proc (str "/proc/" % "/status")) "SigIgn"))
                              (every? (fn [t] (held? (field (read-proc (str t "/status")) "SigBlk")))
                                      (fs/list-dir (str "/proc/" % "/task"))))
                          (catch Exception _ false))
-                   pids)
-           (try (keep (fn [[p blk ign]] (when (or (held? blk) (held? ign)) (parse-long p)))
-                      (ps "pid=,sigmask=,sigignore=" pids))
-                (catch Exception _ nil))))))
+                   pids)))))
 
 (defn stop-tree!
   "Stops a process started by `run` and every process it started. Listing the descendants and
@@ -122,11 +119,12 @@
    reparented and no longer a descendant. So on POSIX systems the tree is frozen first: SIGSTOP
    to the process and, once it has stopped, to each descendant found, listing again until a
    listing finds no new one (a stopped process starts nothing). Then SIGTERM to each, with the
-   start-time check of ProcessHandle, and SIGCONT so that they act on it; SIGKILL instead to
-   one that ignores or blocks SIGTERM: a shell stopped where it blocks signals around a fork
-   would, once continued, start one more process before acting on it. On Windows, or when the
-   process has already ended, it is babashka.process's destroy-tree. A process that had already
-   left the tree (a daemon that detached itself) is not found either way."
+   start-time check of ProcessHandle, and SIGCONT so that they act on it; on Linux SIGKILL
+   instead to one that ignores or blocks SIGTERM: a shell stopped where it blocks signals around
+   a fork (dash does) would, once continued, start one more process before acting on it. On
+   Windows, or when the process has already ended, it is babashka.process's destroy-tree. A
+   process that had already left the tree (a daemon that detached itself) is not found either
+   way."
   [proc]
   (let [^java.lang.ProcessHandle root (.toHandle ^Process (:proc proc))
         pid #(.pid ^java.lang.ProcessHandle %)]
