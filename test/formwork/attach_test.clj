@@ -13,6 +13,7 @@
             [formwork.endpoint :as endpoint]
             [formwork.fake-nrepl :as fake]
             [formwork.loop :as loop]
+            [formwork.project :as project]
             [formwork.mcp :as mcp]
             [formwork.state :as state]))
 
@@ -334,4 +335,9 @@
     (let [l (#'attached/load-line *root* "s" "r1")]
       (is (str/includes? l "your edit of src/a.clj predates this process's start"))
       (is (str/includes? l "after its load of src/b.clj"))
-      (is (not (str/includes? l "c.clj")) "another runtime's reports are not this one's"))))
+      (is (not (str/includes? l "c.clj")) "another runtime's reports are not this one's"))
+    (testing "with the live loop off, the label says nothing of the reports"
+      (is (true? (#'attached/loop-on? *root*)))
+      (with-redefs [project/context (fn [_ _] {:config {}})
+                    config/value (fn [_ k] (not= k :loop/enabled))]
+        (is (false? (#'attached/loop-on? *root*)))))))

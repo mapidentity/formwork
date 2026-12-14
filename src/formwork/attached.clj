@@ -25,9 +25,11 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [formwork.attach :as attach]
+            [formwork.config :as config]
             [formwork.endpoint :as endpoint]
             [formwork.loop :as loop]
             [formwork.nrepl :as nrepl]
+            [formwork.project :as project]
             [formwork.repair :as repair]
             [rewrite-clj.node :as n]
             [rewrite-clj.parser :as parser])
@@ -160,6 +162,12 @@
    :lost "connection lost: unknown whether the code ran to its end; it may still be running"
    :error "not evaluated: the server refused the request"})
 
+(defn- loop-on?
+  "Does formwork read the live loop's reports for this project (`:loop {:enabled …}`,
+   FORMWORK_LOOP)? With the loop off, the label says nothing of them either."
+  [root]
+  (try (config/value (:config (project/context root {})) :loop/enabled) (catch Exception _ true)))
+
 (defn- load-line
   "What the runtime reported loading of the session's current revisions (Step 0's state)."
   [root sid rt-id]
@@ -232,7 +240,7 @@
 
 (defn- result-text [{:keys [g d who ns-name eval-id started ms root fix results outcome unsent interrupt reason cut]}]
   (str (label {:g g :d d :who who :ns ns-name :eval-id eval-id :started started :ms ms
-               :load (load-line root (:session who) (:runtime g)) :cut cut :interrupt interrupt})
+               :load (when (loop-on? root) (load-line root (:session who) (:runtime g))) :cut cut :interrupt interrupt})
        (when (= :repaired (:status fix))
          (str "\n;; note: unbalanced delimiters were fixed before evaluation (" (:summary fix) ")"))
        (let [t (transcript results)] (when-not (str/blank? t) (str "\n" t)))
