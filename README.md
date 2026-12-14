@@ -173,6 +173,7 @@ All off by default, because the research found no benefit for them, or did not m
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
 | MCP server | `formwork mcp` | experimental |
 | **The live loop**: the agent hears whether your running application loaded its edit, and gets what you pointed at with your next message | add `formwork-report` to your development alias and three calls to your watcher (below) | experimental, since 0.4.0; with no reporting process nothing changes |
+| `clj_attached_eval`: the agent evaluates in *your* running process, through its nREPL, after you attach it in a terminal and admit the agent's session | the tool (`{:tools #{… :attached-eval}}` in your own configuration), then `formwork attach` | experimental, unreleased (0.5.0); Linux and macOS; [docs/attach.md](docs/attach.md) |
 
 ### The live loop (experimental)
 
@@ -212,8 +213,9 @@ hook per prompt (about 80 ms, measured).
 These capabilities are demonstrated (scripted runs in two real projects, and one run with two
 real agents), not shown to make agents more accurate or developers faster: that is not
 measured yet ([docs/loop-research-plan.md](docs/loop-research-plan.md)). A successful load says
-the text loaded, not that the change works or that a fresh process would load it. formwork does
-not connect to your application's nREPL in this release. Design and limits:
+the text loaded, not that the change works or that a fresh process would load it. The live loop
+never connects to your application's nREPL; only attached evaluation does, after you attach the
+process ([docs/attach.md](docs/attach.md), unreleased). Design and limits:
 [docs/loop-design.md](docs/loop-design.md).
 
 ## Configuration

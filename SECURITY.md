@@ -82,6 +82,26 @@ developer pointed at into `~/.cache/formwork/loop/`. The design is in
   provider's, unless it runs locally. Share development data only.
 - The review of 2026-12-13 and the release review: [docs/loop-security-review.md](docs/loop-security-review.md).
 
+## Attached evaluation (experimental, unreleased)
+
+`clj_attached_eval` runs an agent's code in a process the developer started, through its nREPL
+([docs/attach.md](docs/attach.md); threat model in [docs/nrepl-design.md](docs/nrepl-design.md)
+R9). In short:
+- **Nothing in a repository authorizes it.** Configuration, trust, port files, reports and
+  tool calls do not count. A repository's `.formwork.edn` cannot even switch the tool on. The
+  developer attaches a process in a terminal and admits each agent session, for at most seven
+  days, without renewal. Pi sessions can also be admitted through Pi's own dialog, which
+  defaults to No.
+- **Identity comes from the operating system**, before every call: the granted process (pid
+  and start time) must hold the loopback listening socket and the server side of formwork's
+  connection. A change withdraws the grant. Linux and macOS only.
+- **formwork is not a sandbox.** The code has the process's full rights; the refusal of obvious
+  loading, lifecycle and exit calls is a textual check. A process of the same user, an agent's
+  unrestricted shell included, can connect to the nREPL port itself or edit formwork's files.
+  The terminal check is not proof of a person.
+- **What leaves the machine:** results go to the agent's model provider. formwork's log holds
+  metadata only (no code, values or output), 0600.
+
 ## Environment and credentials
 
 Commands formwork starts (tests, the REPL, formatting commands) inherit the harness's

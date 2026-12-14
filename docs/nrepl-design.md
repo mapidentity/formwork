@@ -1,13 +1,15 @@
 # formwork and the project's own nREPL: design
 
-Status: **decisions reviewed on 2026-12-14 (R0); implementation authorized for 0.5.0,
-experimental and off by default, not published before its review.** First written 2026-12-13,
+Status: **decisions reviewed on 2026-12-14 (R0); implemented on branch `nrepl-attach` for 0.5.0
+(R0a: as built; user documentation in [attach.md](attach.md)), experimental and off by default,
+not published before its review.** First written 2026-12-13,
 revised after two reviews that day, reassessed against the released 0.4.0 on 2026-12-14. Every
 default stays as it is: the `clj_eval` tool is off, and when it is switched on it evaluates in a
 process formwork starts.
 
 **Reading order.**
-- **R0** is the decision record of the review: what was approved, changed or deferred.
+- **R0** is the decision record of the review: what was approved, changed or deferred. **R0a**
+  records how the implementation settled what R0 left open.
 - **Part I (R1–R14)** is the reassessment against 0.4.0 as it was reviewed: what changed, the
   decisions, the minimal first version, its tests and its plan. Where it differs from R0, R0
   holds.
@@ -112,6 +114,51 @@ session identity; the client; grants and admission; the tool; the loop's context
 servers; the slice; an independent security review; fixes; measurements; documentation; a
 readiness assessment. If endpoint identity, session identity or authorization cannot be
 established as required, the affected capability is not built: the policy is not weakened.
+
+## R0a. As built (branch `nrepl-attach`, 2026-12-14)
+
+How the implementation settled what R0 left open, and where it is stricter. Nothing in R0 was
+weakened.
+
+- **D3, macOS.** `lsof` is asked about the known pid and port only: the LISTEN row, and after
+  connecting the ESTABLISHED row whose ends are formwork's own. That gives the same answer as
+  Linux for "this process holds it". It cannot tell "nothing listens" from "another process
+  listens", and formwork does not search further, so both refuse. **Tested in CI** (GitHub's
+  macOS runners, nREPL 1.5.1 with cider-nrepl, 1.8.0, Babashka's server), not by hand. So
+  macOS is supported at the "tested in CI" level.
+- **D5.** The opt-in admitting a project's future sessions is **not built** (deferred): every
+  admission names a session. Admission through Pi's dialog is recorded as `:via :pi-confirm`.
+- **D6.**
+  - Claude Code and Qwen Code pass the session to the MCP server in the environment
+    (`CLAUDE_CODE_SESSION_ID`, `QWEN_CODE_SESSION_ID`) and keep it after `/clear` **[tested]**.
+  - formwork's hooks therefore record the harness process that runs each session (up to three
+    ancestors, pid and start time). The server accepts its session only when its parent is that
+    process and the session is that process's latest; otherwise it refuses and asks for a
+    reconnect.
+  - Pi passes its session id with every call.
+  - Session ids are no secret. So `formwork attached-eval`, the command Pi's extension calls,
+    also needs a secret of the Pi process. Its hash is registered at the session's start, and
+    it is not replaceable while that process runs. This was added after an agent's shell was
+    found able to pose as an admitted session through that command.
+  - Qwen Code's mechanism was tested for identification only; formwork has no Qwen Code adapter
+    in this branch.
+- **D7.** formwork lists the sessions it opened per runtime in a file. At the next call it closes
+  only those that the same, verified process still lists.
+- **D8.** The scratch namespace is `formwork.scratch.s` plus 8 hex digits of the session id's
+  SHA-1. It refers `clojure.repl` and `pprint`. A named `ns` must be loaded; definitions are
+  refused there.
+- **D12.** The marker that stops further evaluations also covers **interrupted** evaluations.
+  nREPL 1.5.1, 1.8.0 and Babashka's server answer "interrupted" to a busy loop that then keeps
+  running on Java 25 **[tested]**. It also covers an evaluation during which formwork itself was
+  stopped.
+- **D17.** Pi's dialog is a choice with "No" first, so that Enter does not admit. A "No" holds for
+  the session (not asked again; the agent is told not to retry). With a real model, the first
+  wording led to an immediate retry **[tested]**.
+- **The label** leaves the loader's reports out when the live loop is off, so research arm C
+  (live evaluation without loader reports) is possible.
+- **Latency.** The client sets TCP_QUICKACK on Linux: without it, every evaluated form waited
+  about 40 ms for a delayed acknowledgement **[measured]**.
+- **Policy 6 of the second review** (following restarts) is not built: D11 deferred it.
 
 ## R1. What was reassessed, and what changes
 

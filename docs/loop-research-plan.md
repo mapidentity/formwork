@@ -32,10 +32,24 @@ and every run reported.
 | C | on | off |
 | D | on | on |
 
-A and B can be run with Step 0 as it is. **C and D are future experiments:** they need the
-attached evaluation of nrepl-design.md, which is not built. A–B is therefore run first and on its
-own; C–D, when it exists, in a new batch with A and B repeated in it, not compared with old A–B
-runs.
+A and B can be run with Step 0 as it is. **C and D** need attached evaluation
+([attach.md](attach.md)), which exists on the unreleased `nrepl-attach` branch (0.5.0,
+experimental). The four arms are set up as follows:
+
+| arm | the agent's formwork | the application |
+|---|---|---|
+| A | `FORMWORK_LOOP=off`; `attached-eval` not among the tools | reports, serves nREPL |
+| B | the loop on; `attached-eval` not among the tools | the same |
+| C | `FORMWORK_LOOP=off` (no loader reports, in the hooks or in the evaluation label); `attached-eval` on, granted, the session admitted | the same |
+| D | the loop on; `attached-eval` on, granted, the session admitted | the same |
+
+The application serves nREPL in every arm, so the arms differ only in what the agent may do and
+hear. The grant comes from the simulated developer, who answers `formwork attach` in a terminal
+the experiment drives (tmux), as a person would. The product gets no non-interactive way to
+authorize for this. The experiment's settings live in its harness, never in formwork's defaults.
+C–D is run in a new batch with A and B repeated in it, not compared with earlier A–B runs.
+Safety events specific to C–D: an evaluation that changed application state the task did not
+ask for, and a refusal the agent worked around.
 
 **Setting.** For each run the harness starts the application as the "developer" would: an
 unprivileged user, a project that loads its own files (a watcher), state seeded at start. The
