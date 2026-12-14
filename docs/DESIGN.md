@@ -1,6 +1,6 @@
 # formwork: design of the project-first architecture
 
-Status: implemented (2026-12-11); released as 0.2.0 (2026-12-12, §6) and 0.3.0 (2026-12-13, §7). This file records
+Status: implemented (2026-12-11); released as 0.2.0 (2026-12-12, §6), 0.3.0 (2026-12-13, §7) and 0.4.0 (2026-12-14, §8). This file records
 the audits, the plans, and every decision with its reason. Paths such as `report/REPORT.md`,
 `bench/…` and `formwork/test/harness/…` are in the research repository,
 [formwork-research](https://github.com/mapidentity/formwork-research). Claims are marked: **[measured]** (in the research report, `report/REPORT.md`),
@@ -509,3 +509,40 @@ returns a change (nrepl-design.md, Open decision 17).
   (loop-design.md §4). Its value is not measured, and the experiments to measure it are planned
   in [loop-research-plan.md](loop-research-plan.md). Where this can lead:
   [loop-vision.md](loop-vision.md).
+
+## 8. 0.4.0
+
+### Release testing (0.4.0) **[tested]**
+
+Released on 2026-12-14 (tag `v0.4.0` = f501162). CI found two defects in the release candidate
+(485bba3) before the tag. On Linux, a repaired edit that the project loaded before the hook
+recorded it was never credited (loop-security-review.md, M1; fixed in b6fc87a). On macOS, a test
+compared two spellings of the temporary directory (fixed in 22bdf4f). Two later Ubuntu runs
+stopped while downloading the formatter libraries, before any test ran; each try took about 30
+seconds, and the job log, which would show why, needs a GitHub login. The step now tries three
+times and shows its output as an annotation. At the tag, Linux, macOS and the Pi job passed:
+unit tests 66 / 445 assertions, end to end 53 / 272, the reporting library 16 / 84 in Babashka
+and on the JVM, and every git-dependency check.
+
+From GitHub, each as a new unprivileged user:
+- **Pi 1.9.1:** pinned `@v0.4.0`; an unpinned install put back at `v0.3.0` moved to 0.4.0 with
+  `pi update --extensions`.
+- **Claude Code 2.1.346:** a pinned marketplace `#v0.4.0`; a 0.3.0 plugin moved to 0.4.0 with
+  `claude plugin marketplace update formwork` and `claude plugin update formwork@formwork`.
+- **The command line:** a clone at `v0.3.0` updated with `git pull`, then pinned with
+  `git checkout v0.4.0`; `formwork setup` fetched cljfmt.
+- **formwork-report:** `:git/tag "v0.4.0" :git/sha "f501162" :deps/root "report"` resolved in a
+  deps.edn project with the Clojure CLI and in a bb.edn project with no Java on the `PATH`: one
+  classpath entry, `report/src`; formwork's own code absent; nothing without the `:dev` alias.
+  After the cache, Babashka made no network connection; the Clojure CLI, resolving afresh, tried
+  a `git fetch` and, with git's network cut off, resolved from the cache.
+- **The examples:** both patches, as published on main, applied to conj-2026 78d75fc and
+  parens-to-production 409213d and resolved the library from GitHub; conj-2026 started with it,
+  and `formwork doctor` listed its watcher.
+
+`formwork doctor` named each installation as 0.4.0. One interactive session per harness used the
+GitHub installation and the local model, on conj-2026 with the application running. In Claude
+Code and in Pi, the agent's edit to a view was followed by "loaded src/demo/ui/views.clj as you
+left it". The broader interactive runs (loop-design.md §14, run 11, in Claude Code, Pi and Qwen
+Code) used the release candidate 67e32ca, before the M1 fix; that fix is covered by automated
+tests only. Overhead against 0.3.0: loop-design.md §12.
