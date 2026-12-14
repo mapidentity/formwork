@@ -27,6 +27,11 @@ configuration keys and behaviour, and says so here under **Breaking**.
 - The hooks record the harness process that runs each session, so that an MCP server can tell
   whether the session it was started for is still its harness's current one.
 
+An independent security review of attached evaluation found eight issues. All are fixed with
+regression tests; [docs/loop-security-review.md](docs/loop-security-review.md) lists them.
+Readiness for a release, and the decisions still open:
+[docs/nrepl-design.md](docs/nrepl-design.md) R0b.
+
 ## 0.4.1 — 2026-12-14
 
 A maintenance release.

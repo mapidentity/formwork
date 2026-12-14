@@ -195,6 +195,54 @@ weakened.
   Unbalanced delimiters are repaired before evaluation, as in `clj_eval`, and the label says
   so.
 
+## R0b. Readiness for 0.5.0 (2026-12-14)
+
+**Ready for the owner's review, not for publication.** Publishing 0.5.0 is not authorized, and the
+branch is not merged into main. The version string is still 0.4.1. The CHANGELOG lists the work
+as "Unreleased".
+
+What stands:
+- **Implemented and tested** (unit, end-to-end and Pi suites; CI on Linux, macOS and Pi):
+  - D1–D4, D6–D8, D12–D17, and D5 without the future-sessions opt-in;
+  - the obvious-call refusals of D9 and D10;
+  - the 8 findings of the independent review, fixed with regression tests.
+- **Tested against real servers:** nREPL 1.5.1 with cider-nrepl 0.58.0, nREPL 1.8.0 and Babashka's
+  server, on Linux by hand and in CI, and on macOS in CI.
+- **Tested with real harnesses and a real model:** Claude Code 2.1.346 and Pi 1.9.1, with the
+  local Qwen model, on conj-2026 and parens-to-production. Every scenario of the validation plan
+  was run ([examples/attach](../examples/attach/README.md)).
+- **Measured** (medians):
+  - one call of one form, on Linux: 16–26 ms (about 132 ms with cider-nrepl);
+  - one call of one form, on macOS in CI: 36 ms (197 ms with cider-nrepl);
+  - the identity check: 2–4 ms on Linux, 8–15 ms on macOS in CI;
+  - the hooks with the tool off: unchanged from 0.4.1.
+
+Open before a release:
+1. The owner's review of the branch and of this record.
+2. **macOS** has been exercised only by CI, never by hand or with a harness on a Mac. Either that
+   is the stated support level, or a manual run on macOS comes first.
+3. **Qwen Code**: its session identification works like Claude Code's **[tested]**, but this
+   branch has no Qwen Code adapter, and attached evaluation was not run there.
+4. **One model:** all real-model runs used the local Qwen model. Behaviour with other models
+   (retries after a refusal, use of the scratch namespace) is not observed.
+5. **Benefit is not measured.** The runs show that the mechanism works and that its refusals
+   hold. Whether agents get more accurate or developers faster is research arm C–D's question,
+   and it was not run.
+6. Release mechanics, once authorized:
+   - the version, release notes and coordinates;
+   - the GitHub Release page, the owner's manual step.
+
+Decisions left to the owner:
+- **D5's opt-in** for a project's future sessions: build it, or drop it for good.
+- **Delimiter repair** before attached evaluation (as in `clj_eval`, and stated in the label), or
+  refuse unbalanced code instead.
+- **Pi's dialog** as an admission path (a safeguard against accidents, not proof of a person),
+  or terminal admission only.
+- **A project's `.mcp.json`:** accept `formwork mcp --tools attached-eval` from it (Claude Code
+  asks to approve the server), or also require the user's own configuration.
+- **D9–D11** stay deferred: separate authorization for loading, lifecycle and restarts.
+- **A Qwen Code adapter**, and macOS's support level.
+
 ## R1. What was reassessed, and what changes
 
 Part I is the reassessment of 2026-12-14 against formwork 0.4.0 as released. It is what the
