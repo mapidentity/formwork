@@ -4,33 +4,81 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## Unreleased (0.5.0, experimental; not published)
+## 0.5.0 — 2026-12-14
 
 ### Added
 
-- **Attached evaluation (experimental, off by default; Linux and macOS):** `clj_attached_eval`
-  lets an agent evaluate in the developer's own running process, through its nREPL, after the
-  developer attached that process in a terminal (`formwork attach`) and admitted the agent's
-  session. How it works:
-  - The operating system confirms the process's identity before every call: the listening
-    socket, and the server side of formwork's own connection.
-  - Each call runs in a session of its own, in the agent's scratch namespace, and that session
-    is closed afterwards.
-  - Obvious loading, lifecycle and process-ending calls are refused.
-  - After an evaluation that may still run, nothing more is evaluated until the developer
-    acknowledges it.
+- **Attached evaluation (experimental, off by default):** `clj_attached_eval` lets an agent
+  evaluate code in the developer's own running process, through its nREPL. Supported in Claude
+  Code and Pi, on Linux and on macOS (macOS tested automatically in CI only). Before it can be
+  used:
+  - the developer switches the tool on;
+  - the developer attaches the process in a terminal (`formwork attach`);
+  - the developer admits each agent session, in the terminal or, for Pi, in Pi's own dialog.
 
-  Nothing in a repository can switch it on or authorize it. `clj_eval` is unchanged. See
-  [docs/attach.md](docs/attach.md); the decisions are in
-  [docs/nrepl-design.md](docs/nrepl-design.md) R0.
-- A minimal nREPL client in Babashka (`formwork.nrepl`); no new dependency.
-- The hooks record the harness process that runs each session, so that an MCP server can tell
+  How it works:
+  - The operating system confirms the process's identity before every call: the listening
+    socket, and the server side of formwork's own connection. A restart or another process on
+    the port withdraws the grant.
+  - Each call runs in a session of its own, in the agent's scratch namespace, and that session
+    is closed afterwards. Calls into one process run one at a time.
+  - Every call ends with one of these outcomes: refused, completed, exception, interrupted,
+    unconfirmed or connection lost. After the last three, nothing more is evaluated until the
+    developer has checked and acknowledged (`formwork attach --ack`). Nothing is retried.
+  - Malformed code is refused with the reader's message and none of it is sent. It is not
+    repaired. Each form is sent exactly as written.
+  - Obvious loading, lifecycle, dependency and process-ending calls are refused. These refusals
+    are safeguards, not a sandbox.
+  - The log keeps metadata only.
+
+  A grant lasts 24 hours by default, 7 days at most. Revoking it (`formwork attach --off`)
+  stops later calls and undoes nothing. A project's `.mcp.json` may register the tool. That
+  makes it visible and authorizes nothing: no project file can grant, admit, extend or weaken
+  anything. It is not read-only. `clj_eval` is unchanged. See [docs/attach.md](docs/attach.md);
+  the decisions are in [docs/nrepl-design.md](docs/nrepl-design.md) R0 and R0c.
+- A minimal nREPL client in Babashka (`formwork.nrepl`); no new dependency, and no Java needed.
+- The hooks record the harness process that runs each session. That lets an MCP server tell
   whether the session it was started for is still its harness's current one.
 
-An independent security review of attached evaluation found eight issues. All are fixed with
-regression tests; [docs/loop-security-review.md](docs/loop-security-review.md) lists them.
-Readiness for a release, and the decisions still open:
-[docs/nrepl-design.md](docs/nrepl-design.md) R0b.
+Three independent security reviews of attached evaluation found eight issues, then the
+reviewers' reproductions, then three low ones. All are fixed with regression tests;
+[docs/loop-security-review.md](docs/loop-security-review.md) lists them.
+
+### Fixed
+
+- formwork's MCP server no longer exits when a tool's input is nested so deeply that reading it
+  exhausts the stack (some 100,000 levels). This also applies to `clj_eval`. The call fails
+  instead, and the other tools stay available.
+
+### Changed for existing users
+
+- Nothing to do. Attached evaluation is off unless you switch it on. Without it, the hooks
+  behave as in 0.4.1, at the same cost **[measured]**. The one exception: with the live loop
+  off or never used, they now register sessions where attached evaluation is switched on or a
+  process was ever attached.
+- formwork-report is unchanged apart from its version string: projects can keep `v0.4.1`.
+- No breaking changes.
+
+### Known limitations
+
+- **Experimental.** On macOS, identity checks and admission are tested automatically in CI,
+  not in real interactive sessions. Windows is refused.
+- **Claude Code and Pi only.** Qwen Code, and other MCP clients, are not offered the tool.
+  Their MCP servers do not learn which session they serve, and a session id alone is not
+  enough.
+- **The same user's processes can get around it.** formwork is not a sandbox. A process of
+  your user can connect to the nREPL port itself, edit formwork's files, or drive a terminal of
+  its own, which passes the terminal checks. Admission in a terminal or in Pi's dialog is a
+  safeguard against accidents and a confused model, not proof that a person decided.
+- **Not read-only.** Code runs with the process's full rights. An interrupted evaluation may
+  still be running, and revoking undoes nothing.
+- **What depends on the process is decided there, form by form.** That covers aliases, tagged
+  literals other than `#inst` and `#uuid`, and compiling. Such a later form fails after the
+  forms before it ran. nREPL's reader turns a carriage return in the code into a newline.
+- **Each session is admitted on its own.** There is no admission of future or resumed
+  sessions. Pi's dialog works only in Pi's interactive mode.
+- **The process must cooperate.** It reports through `formwork-report`, and serves nREPL on
+  the loopback address with a `.nrepl-port` file.
 
 ## 0.4.1 — 2026-12-14
 
