@@ -111,6 +111,7 @@ How the rule handles the cases of the brief:
 | batched loading (a namespace and its dependents) | each file's load is matched to its own revision. A dependent that fails in the same `:batch` as the agent's revision is mentioned as *in the same reload*, never as the agent's failure |
 | the application restarts | a new runtime. Loads by the old one stay true of the old process. Until the new one reports this revision, its state there is *unknown* |
 | reports out of order | `:seq` orders within a runtime; matching by hash needs no order across runtimes |
+| back to an earlier text (A, B, A) | a load counts only if it came after the session's previous change to another text, and, when formwork repaired the change, after the repair was written: an old load of the same text is not this revision's (loop-security-review.md, M1) |
 | several applications | each runtime has its own state for the revision; all live, related runtimes are reported |
 | nested projects, monorepos | a runtime concerns a session when their roots are equal or nested (loop-protocol.md §2) |
 | the same bytes written by someone else | the same revision. The outcome is a fact about that text, whoever wrote it |

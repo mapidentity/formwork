@@ -14,7 +14,9 @@
             [clojure.string :as str]))
 
 (def report-dir (str (fs/canonicalize "report")))
-(def work (str (fs/create-temp-dir {:prefix "fw-report-dep-"})))
+;; the real path: on macOS the temporary directory is reached through a link (/var → /private/var),
+;; and the tools print classpaths with the real one
+(def work (str (fs/canonicalize (fs/create-temp-dir {:prefix "fw-report-dep-"}))))
 (def repo (str (fs/path work "formwork.git-src")))
 (def gitlibs (str (fs/path work "gitlibs")))
 (def lib "io.github.mapidentity/formwork-report")
