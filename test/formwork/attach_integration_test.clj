@@ -190,3 +190,89 @@
       (is (str/includes? (call "agent-2") "not admitted"))
       (is (str/includes? (call "agent-1" "agent-3") "earlier session") "after /clear the server's id is refused")
       (finally (stop! srv)))))
+
+;; ------------------------------------------------------------------ the research plan's four arms
+
+(def ^:private report-src (str (fs/absolutize "report/src")))
+(def ^:private watcher-script (str (fs/absolutize "test/loop/watcher.clj")))
+
+(defn- start-reporting-bb!
+  "A process that reports through formwork-report (the stand-in watcher, which loads each
+   changed file) and serves nREPL, as an adapted project does."
+  [env]
+  (fs/delete-if-exists (port-file))
+  (let [script (str (fs/path (:tmp *dirs*) "serve-and-watch.clj"))]
+    (spit script (str "(require '[babashka.nrepl.server :as srv])"
+                      "(let [s (srv/start-server! {:host \"127.0.0.1\" :port 0 :quiet true})]"
+                      " (spit \".nrepl-port\" (str (.getLocalPort ^java.net.ServerSocket (:socket s)))))"
+                      "(load-file " (pr-str watcher-script) ")"))
+    (let [proc (p/process {:dir *root* :out :discard :err :discard :env env}
+                          "bb" "-cp" (str "src:" report-src) script)]
+      {:proc proc :port (await-port proc) :pid (.pid ^Process (:proc proc))})))
+
+(deftest the-four-arms-of-the-research-plan
+  ;; docs/loop-research-plan.md: A (attach off, loader reports off), B (off, on), C (on, off),
+  ;; D (on, on). The application reports and serves nREPL in every arm; the arms may differ only
+  ;; in the tool list, the loader's note after an edit, and the evaluation label's load line.
+  (let [core (str (fs/path *root* "src" "arm" "core.clj"))
+        _ (do (fs/create-dirs (fs/parent core)) (spit core "(ns arm.core)\n\n(defn f [] 0)\n"))
+        base (support/env {:extra {"FORMWORK_STATE_DIR" (:state *dirs*) "XDG_CONFIG_HOME" (:config *dirs*)}})
+        srv (start-reporting-bb! base)]
+    (try
+      ;; the developer attaches the process (before the agent sessions start)
+      (let [c (loop [i 0]
+                (let [c (first (remove :error (attach/candidates *root* {})))]
+                  (if (or c (> i 100)) c (do (Thread/sleep 100) (recur (inc i))))))
+            h (:runtime c) t (System/currentTimeMillis)]
+        (is (some? c) "the reporting process is attachable")
+        (#'attach/save! [{:grant "garms0001" :root (:root h) :runtime (:runtime h) :pid (:pid h)
+                          :process-start (:process-start h) :port (:port c) :port-file (:port-file c)
+                          :platform (endpoint/platform) :nrepl "bb" :interrupt? true :granted-at t
+                          :expires-at (+ t 3600000) :mechanism :terminal :sessions {}}]))
+      (let [results
+            (into {}
+                  (for [[arm loop? attached?] [["A" false false] ["B" true false] ["C" false true] ["D" true true]]
+                        :let [sid (str "arm-" arm)
+                              env (assoc base "FORMWORK_LOOP" (if loop? "on" "off"))
+                              hook! (fn [ev]
+                                      (let [r @(p/process {:dir *root* :in (json/generate-string (merge {:cwd *root* :session_id sid} ev))
+                                                           :out :string :err :string :env env}
+                                                          "sh" "-c" (str support/launcher " hook --harness claude-code"))]
+                                        (when (str/starts-with? (:out r) "{")
+                                          (get-in (json/parse-string (:out r) true) [:hookSpecificOutput :additionalContext]))))
+                              _ (hook! {:hook_event_name "SessionStart"})
+                              _ (when attached? (attach/admit! "garms0001" sid :terminal {:harness "claude-code"}))
+                              mcp (p/process {:dir *root* :err :string :env (assoc env "CLAUDE_CODE_SESSION_ID" sid)}
+                                             support/launcher "mcp" "--tools" (if attached? "eval,attached-eval" "eval"))
+                              w (java.io.PrintWriter. ^java.io.OutputStream (:in mcp) true)
+                              rd (java.io.BufferedReader. (java.io.InputStreamReader. ^java.io.InputStream (:out mcp)))
+                              send (fn [m] (.println w (json/generate-string m)) (json/parse-string (.readLine rd) true))
+                              _ (send {:jsonrpc "2.0" :id 1 :method "initialize" :params {:protocolVersion "2025-06-18"}})
+                              tools (mapv :name (get-in (send {:jsonrpc "2.0" :id 2 :method "tools/list"}) [:result :tools]))
+                              ;; the agent's edit, which the project's watcher loads in every arm
+                              _ (spit core (str "(ns arm.core)\n\n(defn f [] " (count arm) (int (first arm)) ")\n"))
+                              note (hook! {:hook_event_name "PostToolUse" :tool_name "Edit" :tool_input {:file_path core}})
+                              label (when attached?
+                                      (get-in (send {:jsonrpc "2.0" :id 3 :method "tools/call"
+                                                     :params {:name "clj_attached_eval" :arguments {:code "(arm.core/f)"}}})
+                                              [:result :content 0 :text]))]]
+                    (do (.close w) (deref mcp 10000 nil)
+                        [arm {:tools tools :note note :label label :value (str "=> 1" (int (first arm)))}])))
+            {:strs [A B C D]} results
+            loaded "loaded src/arm/core.clj as you left it"]
+        (testing "the tool list: attached evaluation added in C and D, nothing else"
+          (is (= ["clj_eval"] (:tools A) (:tools B)))
+          (is (= ["clj_eval" "clj_attached_eval"] (:tools C) (:tools D))))
+        (testing "the loader's note after an edit: in B and D only"
+          (is (not (str/includes? (str (:note A)) "loaded")) (:note A))
+          (is (not (str/includes? (str (:note C)) "loaded")) (:note C))
+          (is (str/includes? (str (:note B)) loaded) (:note B))
+          (is (str/includes? (str (:note D)) loaded) (:note D))
+          (is (= (:note A) (:note C)) "A and C hear the same after an edit")
+          (is (= (:note B) (:note D)) "B and D hear the same after an edit"))
+        (testing "attached evaluation in C and D sees the loaded edit; only D's label names the load"
+          (is (str/includes? (str (:label C)) (:value C)) (:label C))
+          (is (str/includes? (str (:label D)) (:value D)) (:label D))
+          (is (not (str/includes? (str (:label C)) "after its load")) (:label C))
+          (is (str/includes? (str (:label D)) "after its load of src/arm/core.clj (your edit") (:label D))))
+      (finally (stop! srv)))))

@@ -4,6 +4,7 @@
    so the operating system's identity checks run for real."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
             [formwork.attach :as attach]
@@ -15,6 +16,7 @@
             [formwork.loop :as loop]
             [formwork.project :as project]
             [formwork.mcp :as mcp]
+            [formwork.repair :as repair]
             [formwork.state :as state]))
 
 (def ^:dynamic *root* nil)
@@ -451,24 +453,56 @@
                             ["(def x 1) (swap! a inc) (+ 1" "unbalanced delimiters"]   ; a later form: the earlier ones do not run
                             ["(str \"abc)" "string"]
                             ["{:a 1 :a 2}" "duplicate key"]
-                            ["(inc 08)" "Invalid number"]]]
+                            ["(inc 08)" "Invalid number"]
+                            ;; what Clojure's own reader always rejects, in a later form
+                            ["(def x 1) #?@(:clj [1 2])" "splicing (#?@) is not allowed at the top level"]
+                            ["(def x 1) (str #inst \"2026-02-30\")" "#inst \"2026-02-30\" is not valid"]
+                            ["(def x 1) [#inst 1]" "#inst takes a string"]
+                            ["(def x 1) '#uuid \"not-a-uuid\"" "#uuid \"not-a-uuid\" is not valid"]
+                            [(str "(def x 1) " (apply str (repeat 100000 "["))) "nested too deeply"]]]
         (let [r (attached/run *root* code who {})]
           (is (= :refused (:outcome r)) code)
           (is (str/includes? (:text r) "does not read as Clojure, so none of it was sent") code)
           (is (str/includes? (:text r) words) code)
           (is (str/includes? (:text r) "does not repair") code)))
       (is (zero? @(:connections srv)) "no connection, so no form reached the process")
-      (testing "well-formed code is sent as written"
-        (attached/run *root* "(+ 1   2)" who {})
-        (is (= ["(+ 1   2)"] (map #(get % "code") (rest (filter #(= "eval" (get % "op")) @(:received srv))))))))))
+      (let [sent #(map (fn [m] (get m "code")) (rest (filter (fn [m] (= "eval" (get m "op"))) @(:received srv))))]
+        (testing "well-formed code is sent as written"
+          (attached/run *root* "(+ 1   2)" who {})
+          (is (= ["(+ 1   2)"] (sent))))
+        (testing "valid literals, and splicing inside a form, are not refused"
+          (reset! (:received srv) [])
+          (attached/run *root* "[#?@(:clj [1 2])] #inst \"2026-02-28T10:00:00Z\" #uuid \"00000000-0000-0000-0000-000000000001\" #?(:cljs #inst \"no\")" who {})
+          (is (= 4 (count (sent)))))
+        (testing "each form exactly as written: carriage returns, tabs and wide characters included"
+          (reset! (:received srv) [])
+          (let [forms ["(count \"a\r\nb\")" "\"x\ry\"" "[1\t2]" "(str \"😀\" 'b)" "#?(:clj\r\n 1)"]
+                code (str (forms 0) "\r\n;; a comment\r\n" (forms 1) " #_(skipped) " (forms 2) "\n\t" (forms 3) "\r" (forms 4))]
+            (is (= forms (attached/top-level-forms code)))
+            (attached/run *root* code who {})
+            (is (= forms (sent)))))))))
+
+(deftest deep-nesting-does-not-end-the-mcp-server
+  (session! "agent-1" "claude-code")
+  (let [deep (apply str "(+ 1 " (repeat 100000 "["))
+        in (str (json/generate-string {:jsonrpc "2.0" :id 1 :method "tools/call"
+                                       :params {:name "clj_eval" :arguments {:code deep}}}) "\n"
+                (json/generate-string {:jsonrpc "2.0" :id 2 :method "ping"}) "\n")
+        out (with-out-str (binding [*err* (java.io.StringWriter.)]
+                            (with-in-str in (mcp/serve {:project *root* :tools "eval"}))))
+        responses (map #(json/parse-string % true) (str/split-lines out))]
+    (is (= [1 2] (map :id responses)) "the server answered the deep call, and the next request")
+    (is (= {} (:result (second responses))))))
 
 (deftest reading-the-code-evaluates-none-of-it
   (let [marker (str (fs/path (attach/state-dir) "read-eval-ran"))
         spit-form (str "#=(clojure.java.io/make-parents \"" marker "\") #=(clojure.core/spit \"" marker "\" \"ran\")")]
     (is (nil? (attached/refusal spit-form true)) "no textual refusal is involved")
     (attached/run *root* (str spit-form " (+ 1") who {})
-    (#'formwork.repair/check spit-form)
-    (is (not (fs/exists? marker)) "neither the check nor the refusal evaluates a read-time form")))
+    (repair/check spit-form)
+    (attached/reader-problem spit-form)
+    (attached/top-level-forms spit-form)
+    (is (not (fs/exists? marker)) "neither the checks nor the refusal evaluate a read-time form")))
 
 (deftest only-the-validated-harnesses
   (let [parent (#'attach/parent-proc)]

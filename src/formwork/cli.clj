@@ -755,8 +755,10 @@ Common options: --project DIR (default: nearest project root above the current d
                " (" (src :loop/enabled) ")")]
          ((loop-fn 'doctor-lines) root)
          ;; files and the operating system's tables only: doctor connects to nothing
+         ;; formwork.attach is loaded only where attached evaluation is used (the same file as
+         ;; formwork.attach/grants-file, without loading it)
          (when (or (contains? (config/value config :tools) :attached-eval)
-                   (fs/exists? ((requiring-resolve 'formwork.attach/grants-file))))
+                   (fs/exists? (fs/path (config/attach-dir) "attach.edn")))
            ((requiring-resolve 'formwork.attach/status-lines) root))
          (when (seq (config/ambiguities inventory))
            (concat ["" "Decided by rule:"] (map #(str "  " %) (config/ambiguities inventory))))

@@ -128,7 +128,9 @@
         {:content [{:type "text" :text (str "Missing required parameter: " (str/join ", " missing))}] :isError true}
         (let [notes (pending-notes root)
               r (try ((:call tool) root arguments)
-                     (catch Exception e {:status :error :text (str name " failed: " (ex-message e))}))
+                     (catch Exception e {:status :error :text (str name " failed: " (ex-message e))})
+                     ;; deeply nested input can exhaust a reader's stack; the server stays up
+                     (catch StackOverflowError _ {:status :error :text (str name " failed: the input is nested too deeply to process")}))
               ;; an edit made by this call is checked by the command itself; nothing is pending after it
               _ (when (#{"clj_replace_form" "clj_insert_form"} name) (project/changes! root))
               body (-> (str/join "\n\n" (remove str/blank? [notes (:text r)]))
@@ -161,7 +163,8 @@
    where it is supported: under Claude Code, which tells its MCP servers their session
    (formwork.attach/supported-harnesses)."
   [selected]
-  (let [harness? (seq ((requiring-resolve 'formwork.attach/env-session-ids)))]
+  (let [harness? (and (some #{"attached-eval"} selected)          ; formwork.attach only when asked for
+                      (seq ((requiring-resolve 'formwork.attach/env-session-ids))))]
     (mapv tool-defs (filter #(and (tool-defs %) (or harness? (not= "attached-eval" %))) selected))))
 
 (defn serve
@@ -170,12 +173,13 @@
   (let [root (project/root (or project "."))
         selected (or (some-> tools (str/split #",")) default-tools)
         unknown (remove tool-defs selected)
-        harness? (seq ((requiring-resolve 'formwork.attach/env-session-ids)))
+        attached? (some #{"attached-eval"} selected)
+        harness? (and attached? (seq ((requiring-resolve 'formwork.attach/env-session-ids))))
         tools (offered selected)
         out *out*]
     (when (seq unknown)
       (binding [*out* *err*] (println "formwork mcp: unknown tools ignored:" (str/join ", " unknown))))
-    (when (and (some #{"attached-eval"} selected) (not harness?))
+    (when (and attached? (not harness?))
       (binding [*out* *err*]
         (println "formwork mcp: clj_attached_eval is not offered: attached evaluation is supported in Claude Code (which sets CLAUDE_CODE_SESSION_ID) and Pi only")))
     (try (project/snapshot! root {}) (catch Exception _ nil))
@@ -185,7 +189,9 @@
           (when-not (str/blank? line)
             (let [response (try (handle root tools (json/parse-string line true))
                                 (catch Exception e
-                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message (str "Parse error: " (ex-message e))}}))]
+                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message (str "Parse error: " (ex-message e))}})
+                                (catch StackOverflowError _
+                                  {:jsonrpc "2.0" :id nil :error {:code -32700 :message "Parse error: nested too deeply"}}))]
               (when response
                 (binding [*out* out]
                   (println (json/generate-string response))

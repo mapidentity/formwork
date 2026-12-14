@@ -23,6 +23,7 @@
    formwork never signals, stops or restarts the developer's process, never closes or
    interrupts a session it did not create, never loads code, and never evaluates from a hook."
   (:require [babashka.fs :as fs]
+            [clojure.instant :as instant]
             [clojure.string :as str]
             [formwork.attach :as attach]
             [formwork.config :as config]
@@ -40,16 +41,69 @@
 
 ;; ------------------------------------------------------------------ the code
 
-(defn top-level-forms
-  "The source text of each top-level form of `code`, comments and #_ forms left out."
-  [code]
-  (->> (n/children (parser/parse-string-all code))
-       (remove #(or (n/whitespace-or-comment? %) (= :uneval (n/tag %))))
-       (mapv n/string)))
-
 (defn- symbol-of [node]
   (when (= :token (n/tag node))
     (let [v (try (n/sexpr node) (catch Exception _ nil))] (when (symbol? v) v))))
+
+(defn- line-starts
+  "Where each line of `code` starts, a line ending at \\r\\n, \\r or \\n (as rewrite-clj counts rows)."
+  [^String code]
+  (let [len (count code)]
+    (loop [i 0 acc (transient [0])]
+      (if (>= i len)
+        (persistent! acc)
+        (let [c (.charAt code i)]
+          (cond
+            (and (= c \return) (< (inc i) len) (= \newline (.charAt code (inc i)))) (recur (+ i 2) (conj! acc (+ i 2)))
+            (or (= c \return) (= c \newline)) (recur (inc i) (conj! acc (inc i)))
+            :else (recur (inc i) acc)))))))
+
+(defn top-level-forms
+  "The source text of each top-level form of `code`, comments and #_ forms left out. Each is cut
+   out of `code` by its position, so it is sent exactly as written (rewrite-clj's own text of a
+   node turns \\r into \\n, also inside strings)."
+  [code]
+  (let [starts (line-starts code)
+        at (fn [row col] (+ (nth starts (dec row)) (dec col)))]
+    (->> (n/children (parser/parse-string-all code))
+         (remove #(or (n/whitespace-or-comment? %) (= :uneval (n/tag %))))
+         (mapv (fn [node]
+                 (let [{:keys [row col end-row end-col]} (meta node)]
+                   (subs code (at row col) (at end-row end-col))))))))
+
+(defn- literal-problem
+  "Why Clojure's reader would reject this tagged literal node (#inst or #uuid), or nil."
+  [node]
+  (let [[tag value] (remove n/whitespace-or-comment? (n/children node))
+        tag (some-> tag symbol-of)
+        v (when value (try (n/sexpr value) (catch Exception _ ::unreadable)))]
+    (when (#{'inst 'uuid} tag)
+      (if-not (string? v)
+        (str "#" tag " takes a string")
+        (try (if (= 'inst tag) (instant/read-instant-date v) (java.util.UUID/fromString v)) nil
+             (catch Exception e (str "#" tag " " (pr-str v) " is not valid: " (ex-message e))))))))
+
+(defn reader-problem
+  "What Clojure's reader always rejects in code that formwork's reader check accepts, or nil:
+   reader-conditional splicing (#?@) at the top level, and an #inst or #uuid literal that its
+   reader would not accept. Found before anything is sent, so that no earlier form runs.
+   Aliases (::alias/kw) and other tagged literals depend on the process, and are not checked."
+  [code]
+  (let [top (remove #(or (n/whitespace-or-comment? %) (= :uneval (n/tag %)))
+                    (n/children (parser/parse-string-all code)))
+        content #(remove n/whitespace-or-comment? (n/children %))
+        walk (fn walk [node]
+               (cond
+                 (= :uneval (n/tag node)) nil
+                 ;; a reader conditional: Clojure reads only the :clj or :default branch for real
+                 (and (= :reader-macro (n/tag node)) (str/starts-with? (n/string node) "#?"))
+                 (some (fn [[k v]] (when (and v (#{":clj" ":default"} (n/string k))) (walk v)))
+                       (some->> (content node) (filter #(= :list (n/tag %))) first content (partition-all 2)))
+                 :else (or (when (= :reader-macro (n/tag node)) (literal-problem node))
+                           (when (n/inner? node) (some walk (n/children node))))))]
+    (or (when (some #(and (= :reader-macro (n/tag %)) (str/starts-with? (n/string %) "#?@")) top)
+          "reader-conditional splicing (#?@) is not allowed at the top level")
+        (some walk top))))
 
 (defn- calls
   "Every list in the tree whose first element is a symbol: [symbol list-node]."
@@ -377,15 +431,24 @@
         ;; the whole code is read first, with formwork's reader check (which evaluates nothing):
         ;; code that does not read is refused, none of it is sent, and nothing is repaired, so
         ;; that what runs in the developer's process is what the agent wrote
-        problem (when-not (str/blank? code) (repair/check code))
         scratch? (str/blank? ns)
-        forms (when-not problem (try (top-level-forms code) (catch Exception _ nil)))]
+        {:keys [problem forms refused]}
+        (when-not (str/blank? code)
+          (try
+            (let [problem (or (repair/check code)
+                              (some->> (try (reader-problem code) (catch Exception _ nil))
+                                       (hash-map :kind :syntax :message)))
+                  forms (when-not problem (try (top-level-forms code) (catch Exception _ nil)))]
+              {:problem problem :forms forms :refused (when (seq forms) (refusal code scratch?))})
+            ;; formwork's readers recurse: code nested some 10,000 levels deep exhausts the stack
+            (catch StackOverflowError _
+              {:problem {:kind :syntax :message "the code is nested too deeply for formwork to read"}})))]
     (cond
       (str/blank? code) (refuse "no code.")
       problem (refuse (str "the code does not read as Clojure, so none of it was sent: " (repair/describe problem)
                            ". Correct the code and call again (formwork does not repair code for attached evaluation)."))
       (empty? forms) (refuse "no forms in the code.")
-      (refusal code scratch?) (refuse (refusal code scratch?))
+      refused (refuse refused)
       :else
       (let [{g :grant err :error} (select-grant root runtime)
             admitted? (and g (not (:error who)) (attach/admitted? g (:session who)))]
