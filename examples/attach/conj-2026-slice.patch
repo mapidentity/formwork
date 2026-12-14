@@ -1,0 +1,63 @@
+diff -ru a/src/demo/main.clj b/src/demo/main.clj
+--- a/src/demo/main.clj
++++ b/src/demo/main.clj
+@@ -31,6 +31,15 @@
+     :description "Chickpeas simmered in a deeply spiced tomato gravy."
+     :tags ["dinner" "vegetarian"] :minutes 40 :serves 4 :level 1 :stars 4}])
+ 
++(defonce ^{:doc "Recipes per tag, for the filter bar: counted on the first request, then kept."}
++  tag-counts
++  (atom nil))
++
++(defn counts
++  "How many recipes carry each tag (cached)."
++  []
++  (or @tag-counts (reset! tag-counts (frequencies (mapcat :tags recipes)))))
++
+ (defn- query-param
+   "The value of ?name=… from the request, or nil.
+    For a real app you'd probably use the ring library for this."
+@@ -44,7 +53,7 @@
+   (case (:uri req)
+     "/" {:status 200
+          :headers {"Content-Type" "text/html; charset=utf-8"}
+-         :body (views/layout (views/page recipes (query-param req "tag")))}
++         :body (views/layout (views/page recipes (query-param req "tag") (counts)))}
+     {:status 404 :headers {"Content-Type" "text/plain"} :body "not found"}))
+ 
+ (def port
+diff -ru a/src/demo/views.clj b/src/demo/views.clj
+--- a/src/demo/views.clj
++++ b/src/demo/views.clj
+@@ -40,11 +40,11 @@
+ (defn filter-bar
+   "The tag filter: a pill per tag, plus `all`. Plain GET links. `active`
+   is the tag from `?tag=…` (or nil), and its pill is marked active."
+-  [tags active]
++  [tags active counts]
+   [:nav.filters
+    [:a.pill {:href "/" :class (when (nil? active) "active")} "all"]
+    (for [t tags]
+-     (ui/tag-pill t (= t active)))])
++     [:span.filter (ui/tag-pill t (= t active)) [:small.count (get counts t 0)]])])
+ 
+ (defn site-header
+   "Logo and top navigation."
+@@ -59,7 +59,7 @@
+   "The site's one page: header, hero with stats, the featured recipe, the
+   filter bar, and the grid of recipe cards. `active-tag` (or nil) narrows
+   the grid to the recipes carrying that tag."
+-  [recipes active-tag]
++  [recipes active-tag counts]
+   (let [tags (->> recipes (mapcat :tags) distinct sort)
+         shown (if active-tag
+                 (filter #(some #{active-tag} (:tags %)) recipes)
+@@ -75,7 +75,7 @@
+                                       (count recipes))
+                                 " min"))]]
+      (featured (first (filter :new? recipes)))
+-     (filter-bar tags active-tag)
++     (filter-bar tags active-tag counts)
+      [:section.cards
+       (for [r shown]
+         (recipe-card r))]
