@@ -33,7 +33,10 @@ jobs:
           bash "$RUNNER_TEMP/install-clojure" --prefix "$HOME/.local"
       - run: bb --version && clj-kondo --version && clojure --version && java -version 2>&1 | head -1 && uname -a
       - name: Formatter libraries for the tests
-        run: bb test:setup
+        # a download from Clojars: tried a second time after a pause, as a failed download says
+        # nothing about formwork
+        shell: bash
+        run: bb test:setup || { sleep 30; bb test:setup; }
       - name: Unit tests
         shell: bash
         run: bb test 2>&1 | tee unit.log; exit "${PIPESTATUS[0]}"
