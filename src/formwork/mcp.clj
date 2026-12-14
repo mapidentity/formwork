@@ -82,6 +82,27 @@
                                (not (str/blank? before)) (assoc :before before)
                                (not (str/blank? after)) (assoc :after after))))}
 
+   "attached-eval"
+   {:name "clj_attached_eval"
+    :description (str "Evaluate Clojure code in the developer's own running process (their application, with its live state), "
+                      "through its nREPL. Works only after the developer attached that process in a terminal (`formwork attach`) "
+                      "and admitted this session; otherwise it says so, and there is nothing to look for. Use it to look at the "
+                      "running application: what a function returns with the live data, what an atom or component holds, why a "
+                      "value differs from what the source suggests. Definitions go into your own scratch namespace. It never loads "
+                      "code: edit the files, and the project's own loader loads them and reports. Do not start, stop or reset the "
+                      "application. Results are observations of one process at one moment, not verification. Not clj_eval: "
+                      "clj_eval runs in a separate REPL that formwork starts.")
+    :inputSchema {:type "object"
+                  :properties {:code {:type "string" :description "Clojure code: one or more forms, evaluated one at a time"}
+                               :ns {:type "string" :description "Optional: a loaded namespace of the application to evaluate in (to reach private functions). Default: your scratch namespace"}
+                               :runtime {:type "string" :description "Optional: the runtime id, when several processes are attached"}
+                               :timeout {:type "integer" :description "Optional: seconds, default 30, at most 600"}}
+                  :required ["code"]}
+    :call (fn [root {:keys [code ns runtime timeout]}]
+            ((requiring-resolve 'formwork.attached/run) root code
+             ((requiring-resolve 'formwork.attach/identify-session) {:via-env? true})
+             {:ns ns :runtime runtime :timeout timeout}))}
+
    "check"
    {:name "clj_check"
     :description "Check the Clojure files changed since the last call: unbalanced delimiters are fixed when that is safe, and problems the changes introduced are reported. The other tools of this server do this automatically before they run."

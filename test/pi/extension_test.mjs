@@ -75,6 +75,10 @@ if (!scenario) {
 		copyFileSync(bb, join(tmp, "bb-copy"));
 		run("bb-disappears", project, { FORMWORK_BB: join(tmp, "bb-copy") });
 		run("live-loop", project);
+		run("attached-eval-is-the-users-choice", project, { FORMWORK_TOOLS: "attached-eval" });
+		writeFileSync(join(project, ".formwork.edn"), "{:tools [eval attached-eval]}\n");
+		run("attached-eval-not-from-the-repository", project);
+		rmSync(join(project, ".formwork.edn"));
 		console.log("Pi extension: all scenarios pass");
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
@@ -89,12 +93,13 @@ const piRequire = createRequire(join(process.env.PI_PACKAGE, "package.json"));
 const { createJiti } = piRequire("jiti");
 const handlers = {};
 const tools = [];
+const toolDefs = {};
 const notes = [];
 const commands = {};
 const messages = [];
 const pi = {
 	on: (e, h) => (handlers[e] ??= []).push(h),
-	registerTool: (t) => tools.push(t.name),
+	registerTool: (t) => (tools.push(t.name), (toolDefs[t.name] = t)),
 	registerCommand: (name, c) => (commands[name] = c),
 	sendMessage: (m) => messages.push(m.content),
 };
@@ -216,6 +221,24 @@ switch (scenario) {
 			writeFileSync(app, "(ns app.core)\n\n(defn f [x]\n  (let [unused 1]\n    x))\n\n(defn g [y]\n  (* 2 y)\n"));
 		assert.match(note, /line 8: added `\)`/, "an edit in a project below is checked");
 		if (kondo) assert.doesNotMatch(note, /unused binding/, "and a warning from before the session is not new");
+		break;
+	}
+
+	case "attached-eval-is-the-users-choice": {
+		assert.ok(tools.includes("clj_attached_eval"), "registered from the user's FORMWORK_TOOLS");
+		assert.ok(!tools.includes("clj_eval"), "and nothing else with it");
+		let asked = 0;
+		ctx.ui.confirm = async () => (asked++, true);
+		const r = await toolDefs.clj_attached_eval.execute("1", { code: "(+ 1 2)" }, undefined, undefined, ctx);
+		assert.equal(r.isError, true);
+		assert.match(r.content[0].text, /no runtime is attached/, "without a grant: not attached");
+		assert.equal(asked, 0, "no dialog without a grant");
+		break;
+	}
+
+	case "attached-eval-not-from-the-repository": {
+		assert.ok(tools.includes("clj_eval"), "the repository's other tools apply");
+		assert.ok(!tools.includes("clj_attached_eval"), "but a repository cannot switch on attached evaluation");
 		break;
 	}
 

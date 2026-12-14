@@ -28,6 +28,7 @@
       :verify  {:auto :off}                 ; off | batch | each
       :lint    {:enabled true :report #{:broken :suspicious}}  ; or by level: #{:error :warning}
       :tools   []                           ; extra agent tools: eval test outline replace-form insert-form
+                                            ; (attached-eval: only from the user's config, FORMWORK_TOOLS or --tools)
       :loop    {:enabled true               ; read what the project's own tools report (formwork-report)
                 :wait-ms 2000               ; after an edit: wait this long for the project's load report
                 :stop :block}}              ; block | report | off: a failed load of the agent's text at Stop"
@@ -156,7 +157,9 @@
    user, default."
   [inv opts]
   (let [project-file (get-in inv [:formwork-config :file])
-        from-project-file (from-file (get-in inv [:formwork-config :config]))
+        ;; a repository cannot switch on attached evaluation for its users (docs/attach.md)
+        from-project-file (let [m (from-file (get-in inv [:formwork-config :config]))]
+                            (cond-> m (contains? m :tools) (update :tools disj :attached-eval)))
         trusted (delay (trusted? project-file))
         layers [[:invocation (from-invocation opts) nil]
                 [:formwork from-project-file project-file]

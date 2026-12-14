@@ -68,6 +68,14 @@ Running code (with the project's runtime: see `formwork doctor`)
                                                     argument or on stdin); changed files are reloaded first
   formwork test [all | NAMESPACE | NS/VAR]         run tests in a fresh process, condensed report
   formwork repl-stop                               stop the project's REPL
+
+Attached evaluation (experimental, off by default; Linux and macOS; docs/attach.md)
+  formwork attach [--to RUNTIME] [--hours N]       in a terminal: let agents evaluate in the project's
+                                                    running process (one that reports and serves nREPL);
+                                                    shows it, asks which agent sessions to admit, asks to confirm
+  formwork attach --admit | --ack | --status | --off
+                                                    admit more sessions; acknowledge an evaluation that may
+                                                    still run; show the grants; revoke them
   formwork guard on | off | status                 JVM projects: the guard for every test run of this user,
                                                     however it is started (`clojure -M:test` in a shell, an
                                                     editor, CI): short failure reports, and hanging tests are
@@ -425,6 +433,26 @@ Common options: --project DIR (default: nearest project root above the current d
               :else {:status (if (or (some :error (:results resp)) (seq (get-in resp [:refresh :errors]))) :failed :ok)
                      :text (text (repl/format-eval resp nil))})))))))
 
+(defn attach-cmd
+  "`formwork attach`: grants agents evaluation in the project's running process (formwork.attach)."
+  [_ opts]
+  (let [root (loop-root opts)
+        opts (cond-> opts (:to opts) (assoc :runtime (:to opts)) (not (:to opts)) (dissoc :runtime))
+        f (cond (:off opts) 'revoke! (:admit opts) 'admit-more! (:ack opts) 'acknowledge! (:status opts) nil :else 'attach!)]
+    (if f
+      ((requiring-resolve (symbol "formwork.attach" (name f))) root opts)
+      {:status :ok :text (str/join "\n" ((requiring-resolve 'formwork.attach/status-lines) root))})))
+
+(defn attached-eval
+  "`formwork attached-eval`: evaluates in the attached process for an agent session
+   (formwork.attached). Used by the Pi extension; agents use the clj_attached_eval tool."
+  [[code] opts]
+  (let [code (or code (slurp *in*))
+        who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :harness (:harness opts)})]
+    ((requiring-resolve 'formwork.attached/run) (loop-root opts) code who
+     {:ns (:ns opts) :runtime (:to opts) :timeout (:timeout opts)
+      :admit-confirmed (:admit-confirmed opts) :confirm-check (:confirm-check opts)})))
+
 (defn run-tests [[target] opts]
   (let [root (project-root opts)
         timeout-s (min (or (some-> (:timeout opts) parse-long) 300) 1800)
@@ -704,6 +732,10 @@ Common options: --project DIR (default: nearest project root above the current d
                                  "disabled")
                " (" (src :loop/enabled) ")")]
          ((loop-fn 'doctor-lines) root)
+         ;; files and the operating system's tables only: doctor connects to nothing
+         (when (or (contains? (config/value config :tools) :attached-eval)
+                   (fs/exists? ((requiring-resolve 'formwork.attach/grants-file))))
+           ((requiring-resolve 'formwork.attach/status-lines) root))
          (when (seq (config/ambiguities inventory))
            (concat ["" "Decided by rule:"] (map #(str "  " %) (config/ambiguities inventory))))
          (when (seq (:docs inventory))
@@ -1078,6 +1110,8 @@ Common options: --project DIR (default: nearest project root above the current d
    "replace-form" [replace-form #{}]
    "insert-form" [insert-form #{}]
    "eval" [eval-code #{}]
+   "attach" [attach-cmd #{"--off" "--status" "--admit" "--ack"}]
+   "attached-eval" [attached-eval #{"--admit-confirmed" "--confirm-check"}]
    "test" [run-tests #{}]
    "verify" [verify-cmd #{"--force" "--seen"}]
    "repl-stop" [repl-stop #{}]

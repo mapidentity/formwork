@@ -450,6 +450,50 @@ export default function (pi: ExtensionAPI) {
 		});
 	}
 
+	// Attached evaluation (experimental, docs/attach.md): only from the user's own settings
+	// (FORMWORK_TOOLS or ~/.config/formwork/config.edn), never from a repository's .formwork.edn.
+	// formwork decides; this asks Pi's user once per session when the developer has not admitted
+	// the session in the terminal, and refuses without a dialog (print and RPC modes).
+	if (TOOLS.has("attached-eval")) {
+		pi.registerTool({
+			name: "clj_attached_eval",
+			label: "clj attached eval",
+			description:
+				"Evaluate Clojure code in the developer's own running process (their application, with its live state), through its nREPL. Works only after the developer attached that process in a terminal (`formwork attach`); otherwise it says so, and there is nothing to look for. Use it to look at the running application: what a function returns with the live data, what an atom or component holds, why a value differs from what the source suggests. Definitions go into your own scratch namespace. It never loads code: edit the files, and the project's own loader loads them and reports. Do not start, stop or reset the application. Results are observations of one process at one moment, not verification. Not clj_eval: clj_eval runs in a separate REPL that formwork starts.",
+			promptSnippet: "Evaluate Clojure code in the developer's attached, running application",
+			parameters: Type.Object({
+				code: Type.String({ description: "Clojure code: one or more forms, evaluated one at a time" }),
+				ns: Type.Optional(Type.String({ description: "A loaded namespace of the application to evaluate in (optional; default: your scratch namespace)" })),
+				runtime: Type.Optional(Type.String({ description: "The runtime id, when several processes are attached (optional)" })),
+				timeout: Type.Optional(Type.Integer({ description: "Timeout in seconds (optional, default 30, at most 600)" })),
+			}),
+			async execute(_id, params, signal, _onUpdate, ctx) {
+				const session = sessionOf(ctx as SessionCtx);
+				if (session.length === 0) {
+					return { content: text("Not evaluated: Pi did not give this session an id, so formwork cannot tell whether it is admitted."), details: {}, isError: true };
+				}
+				const seconds = Math.min(Math.max(params.timeout ?? 30, 1), 600);
+				const args = ["attached-eval", ...session, "--harness", "pi", "--timeout", String(seconds), "--json",
+					...(params.ns ? ["--ns", params.ns] : []), ...(params.runtime ? ["--to", params.runtime] : [])];
+				const run = async (extra: string[]) => {
+					const r = await formwork([...args, ...extra], ctx.cwd, { input: params.code, timeoutMs: (seconds + 40) * 1000, signal, json: true });
+					try {
+						return JSON.parse(r.out) as { status?: string; text?: string; confirm?: { title: string; message: string } };
+					} catch {
+						return { status: "error", text: r.out || "formwork gave no answer" };
+					}
+				};
+				let r = await run(ctx.hasUI ? ["--confirm-check"] : []);
+				if (r.status === "confirm" && r.confirm) {
+					const yes = await ctx.ui.confirm(r.confirm.title, r.confirm.message);
+					if (!yes) return { content: text("Not evaluated: the user declined in Pi's dialog."), details: {}, isError: true };
+					r = await run(["--admit-confirmed"]);
+				}
+				return { content: text(r.text || "(no output)"), details: { status: r.status }, isError: r.status !== "ok" };
+			},
+		});
+	}
+
 	if (TOOLS.has("test")) {
 		pi.registerTool({
 			name: "clj_test",
