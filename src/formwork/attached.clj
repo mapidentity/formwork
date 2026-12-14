@@ -179,8 +179,8 @@
   (str ";; observed in the developer's process: runtime " (:runtime g)
        " (pid " (:pid g) ", started " (attach/clock (:process-start g)) ")"
        (when-let [v (get-in d [:versions "nrepl"])] (str ", nREPL " (attach/clean v true))) "\n"
-       ";; ns " ns ", agent session " (subs (:session who) 0 (min 8 (count (:session who))))
-       (when (:harness who) (str " (" (:harness who) ")"))
+       ";; ns " ns ", agent session " (attach/clean (subs (:session who) 0 (min 8 (count (:session who)))) true)
+       (when (:harness who) (str " (" (attach/clean (:harness who) true) ")"))
        ", evaluation " eval-id ", " (attach/clock started) ", " ms " ms; identity checked by the operating system ("
        (name (endpoint/platform)) ")"
        (when load (str "\n" load))
@@ -220,7 +220,7 @@
       runtime (or (when-let [g (first (filter #(= runtime (:runtime %)) gs))] {:grant g})
                   {:error (str "runtime " runtime " is not attached. Attached: " (str/join ", " (map :runtime gs)))})
       (> (count gs) 1) {:error (str "several runtimes are attached; name one with the runtime parameter: "
-                                    (str/join ", " (for [g gs] (str (:runtime g) " (pid " (:pid g) ", " (:root g) ")"))))}
+                                    (str/join ", " (for [g gs] (str (:runtime g) " (pid " (:pid g) ", " (attach/clean (:root g) true) ")"))))}
       :else {:grant (first gs)})))
 
 (defn- evaluate-forms [conn {:keys [g sid sid-agent forms ns deadline]}]
@@ -381,7 +381,7 @@
            :confirm {:grant (:grant g)
                      :title "Evaluate in your running process?"
                      :message (str "The agent asks to evaluate code in your running process: runtime " (:runtime g)
-                                   ", pid " (:pid g) " (" (:root g) "), nREPL on 127.0.0.1:" (:port g) ".\n"
+                                   ", pid " (:pid g) " (" (attach/clean (:root g) true) "), nREPL on 127.0.0.1:" (:port g) ".\n"
                                    "Allow this Pi session to do so while the grant lasts (until " (attach/day-clock (:expires-at g)) ")? "
                                    "The code runs with the process's full rights.")}
            :text "Waiting for the user's confirmation in Pi."}
@@ -397,4 +397,7 @@
                                "the developer can attach again with `formwork attach` once the process runs.")))
               (or (:value (with-lock g #(attempt {:g g :who who :forms forms :scratch? scratch? :ns ns
                                                   :timeout-s timeout-s :root root :fix fix})))
-                  (refuse "another formwork evaluation in this process did not finish within 10 s. Try again later.")))))))))
+                  (refuse (if (attach/private? (attach/state-dir))
+                            "another formwork evaluation in this process did not finish within 10 s. Try again later."
+                            (str "formwork's state directory " (attach/state-dir) " is not private (only you may read and"
+                                 " write it: chmod 700). Nothing is evaluated without it.")))))))))))

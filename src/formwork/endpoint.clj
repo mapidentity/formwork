@@ -131,6 +131,20 @@
                                  :else acc)))
                        [])))))))
 
+(defn reads-a-terminal?
+  "Is the standard input of process {:pid} a terminal? Linux: its descriptor in /proc; macOS: lsof
+   of that one descriptor of that one process (no scanning). False when it cannot be told."
+  [{:keys [pid]}]
+  (try
+    (cond
+      (not (integer? pid)) false
+      (fs/directory? "/proc/self/fd")
+      (boolean (re-matches #"/dev/(pts/\d+|tty\w*)" (str (fs/read-link (str "/proc/" pid "/fd/0")))))
+      :else
+      (boolean (some #(some->> (get % "n") (re-matches #"/dev/(ttys\d+|pts/\d+|tty\w*)"))
+                     (filter #(= "0" (get % "f")) (lsof "-a" "-p" (str pid) "-d" "0" "-Fn")))))
+    (catch Exception _ false)))
+
 (defn- mac-loopback? [host] (contains? #{"127.0.0.1" "[::1]" "localhost" "[::ffff:127.0.0.1]"} host))
 
 (defn- split-endpoint [s]

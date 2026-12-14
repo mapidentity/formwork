@@ -200,18 +200,33 @@ Common options: --project DIR (default: nearest project root above the current d
       ((loop-fn 'after-change!) root (:session opts) changes (loop-settings root opts))
       ((loop-fn 'later!) root (:session opts)))))
 
+(defn- attached-eval-on?
+  "Did the user switch attached evaluation on: their own configuration or FORMWORK_TOOLS? Never
+   the repository's configuration, and never a caller's --tools."
+  [root opts]
+  (contains? (config/value (:config (project/context root (dissoc opts :tools))) :tools) :attached-eval))
+
 (defn- register-session!
   "Notes in the session registry that the session is active (formwork.loop/register!): wherever
    the loop has been used and is enabled, also before the project's application starts, so that
-   a session opened first still counts when a pointer arrives."
+   a session opened first still counts when a pointer arrives. Attached evaluation needs the
+   registry too: so also where it is switched on, or a process was attached (the grant store
+   exists), with the live loop off or never used."
   [opts]
-  (when (and (:session opts) (loop-present?) (:enabled (loop-settings (loop-root opts) opts)))
-    ((loop-fn 'register!) (:session opts) (loop-root opts)
-                          {:harness (:harness opts)
-                           :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))
-                           :procs ((loop-fn 'ancestry))
-                           :started? (::session-start opts)
-                           :key-hash (:key-hash opts)})))
+  (when (:session opts)
+    (let [root (loop-root opts)
+          loop? (and (loop-present?) (:enabled (loop-settings root opts)))
+          attach? (and (not loop?)
+                       (or (fs/exists? (fs/path (config/attach-dir) "attach.edn"))
+                           (attached-eval-on? root opts)))]
+      (when (or loop? attach?)
+        ((loop-fn 'register!) (:session opts) root
+                              {:harness (:harness opts)
+                               :label (or (:label opts) (System/getenv "FORMWORK_SESSION_LABEL"))
+                               :procs ((loop-fn 'ancestry))
+                               :started? (::session-start opts)
+                               :key-hash (:key-hash opts)
+                               :create? attach?})))))
 
 (defn- join-notes [& notes] (not-empty (str/join "\n\n" (remove str/blank? notes))))
 
@@ -452,8 +467,7 @@ Common options: --project DIR (default: nearest project root above the current d
   [_ opts]
   (let [{:keys [code key]} (try (json/parse-string (slurp *in*) true) (catch Exception _ nil))
         root (loop-root opts)]
-    ;; the user switched the tool on (their configuration or FORMWORK_TOOLS; never the repository's)
-    (if-not (contains? (config/value (:config (project/context root opts)) :tools) :attached-eval)
+    (if-not (attached-eval-on? root opts)
       {:status :failed :outcome :refused
        :text "Not evaluated: attached evaluation is not switched on (`:attached-eval` in your own configuration or FORMWORK_TOOLS; docs/attach.md)."}
       (let [who ((requiring-resolve 'formwork.attach/identify-session) {:session (:session opts) :key key})]

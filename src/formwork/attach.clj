@@ -24,6 +24,7 @@
             [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
+            [formwork.config :as config]
             [formwork.endpoint :as endpoint]
             [formwork.loop :as loop]
             [formwork.nrepl :as nrepl]
@@ -38,10 +39,7 @@
 
 ;; ------------------------------------------------------------------ files
 
-(defn config-dir []
-  (str (fs/path (or (some-> (System/getenv "XDG_CONFIG_HOME") not-empty)
-                    (str (fs/path (System/getProperty "user.home") ".config")))
-                "formwork")))
+(defn config-dir [] (config/attach-dir))
 
 (defn grants-file [] (str (fs/path (config-dir) "attach.edn")))
 
@@ -109,10 +107,12 @@
 
 (defn clean
   "Text from the application, the server or a report, for showing: control characters (terminal
-   escapes) removed; with `one-line?`, line breaks and tabs become spaces."
+   escapes), Unicode's line and paragraph separators and the characters that reorder or hide text
+   (bidirectional controls, zero-width marks) removed; with `one-line?`, line breaks and tabs
+   become spaces."
   ([s] (clean s false))
   ([s one-line?]
-   (let [t (str/replace (str s) #"[\x00-\x08\x0b-\x1f\x7f\x{80}-\x{9f}]" "")]
+   (let [t (str/replace (str s) #"[\x00-\x08\x0b-\x1f\x7f\x{80}-\x{9f}\x{061c}\x{200b}-\x{200f}\x{2028}-\x{202e}\x{2060}-\x{2069}\x{feff}]" "")]
      (if one-line? (str/replace t #"[\n\t]" " ") t))))
 
 (defn read-private [f]
@@ -144,9 +144,10 @@
 ;; ------------------------------------------------------------------ the grant store
 
 (defn grants
-  "Every grant in the store, expired or not. Empty when the file is missing or not private."
+  "Every grant in the store, expired or not. Empty when the file or its directory is missing or
+   not private: formwork writes the store only in a private directory, so it honours only that."
   []
-  (let [m (read-private (grants-file))]
+  (let [m (when (private? (config-dir)) (read-private (grants-file)))]
     (if (and (map? m) (= 1 (:v m)) (vector? (:grants m)))
       (filterv #(and (map? %) (string? (:grant %)) (integer? (:pid %)) (string? (:process-start %))
                      (integer? (:port %)) (string? (:root %)) (integer? (:expires-at %)))
@@ -207,7 +208,10 @@
   [g sid]
   (let [a (get-in g [:sessions sid]) e (registry-entry sid)]
     (boolean (and (map? a) e (not (integer? (:ended-at e)))
-                  (> (long (or (:admitted-at a) 0)) (long (or (:last-ended-at e) 0)))))))
+                  (> (long (or (:admitted-at a) 0)) (long (or (:last-ended-at e) 0)))
+                  ;; a session the registry forgot and noted again (after its end, or a long idle
+                  ;; time) is a new one: an admission from before does not hold
+                  (>= (long (or (:admitted-at a) 0)) (long (or (:started-at e) Long/MAX_VALUE)))))))
 
 (defn- parent-proc []
   (try (let [ph (.orElse (.parent (java.lang.ProcessHandle/current)) nil)]
@@ -243,6 +247,10 @@
                       (= (parent-proc) (select-keys (:key-proc e) [:pid :start]))))
             {:error (str "this call does not come from the session's own Pi extension, or the session is open in a second Pi process"
                          " (`formwork attached-eval` serves formwork's Pi extension; agents use the clj_attached_eval tool)")}
+            ;; Pi in a terminal: what an agent's command line runs reads no terminal, so it cannot
+            ;; stand in for Pi (D2's bar: a process driving a terminal of its own still can)
+            (not (endpoint/reads-a-terminal? (parent-proc)))
+            {:error "Pi is not running in a terminal: attached evaluation serves interactive Pi sessions only"}
             (integer? (:ended-at e)) {:error "this agent session has ended"}
             :else {:session session :harness (:harness e) :label (:label e)}))
     (let [ids (env-session-ids)
@@ -475,15 +483,19 @@
         (> (count gs) 1) {:status :failed :text (str "Several grants; name one with --runtime: " (str/join ", " (map :runtime gs)))}
         :else
         (let [g (first gs)
-              open (remove #(contains? (:sessions g) (:session %)) (open-sessions root))
+              ;; an admission that ended with its session does not hide it: it can be admitted again
+              open (remove #(admitted? g (:session %)) (open-sessions root))
               chosen (choose-sessions (vec open))]
           (cond
             (= :abort chosen) {:status :failed :text "Nothing was changed."}
             (empty? chosen) {:status :ok :text "Nothing was changed."}
             (not= "yes" (some-> (ask (str "Admit them to runtime " (:runtime g) " (pid " (:pid g) ")? Type yes: ")) str/lower-case))
             {:status :failed :text "Nothing was changed."}
-            :else (do (doseq [s chosen] (admit! (:grant g) (:session s) :terminal s))
-                      {:status :ok :text (str "Admitted " (count chosen) " session" (when (> (count chosen) 1) "s") ".")})))))))
+            :else (let [done (count (filter #(admit! (:grant g) (:session %) :terminal %) chosen))]
+                    (if (= done (count chosen))
+                      {:status :ok :text (str "Admitted " done " session" (when (> done 1) "s") ".")}
+                      {:status :failed :text (str "Admitted " done " of " (count chosen) " sessions: " (grants-file)
+                                                  " could not be changed (busy, or its directory is not private). Try again.")}))))))))
 
 (defn revoke!
   "`formwork attach --off`: removes the project's grants (or the one of --runtime). Needs no
@@ -551,7 +563,7 @@
                     (if (empty? (:sessions g))
                       ["    no session admitted"]
                       (for [[sid s] (:sessions g)]
-                        (str "    admitted: " (or (:harness s) "agent") " " (subs sid 0 (min 8 (count sid)))
+                        (str "    admitted: " (clean (or (:harness s) "agent") true) " " (clean (subs sid 0 (min 8 (count sid))) true)
                              (when (:label s) (str " \"" (clean (:label s) true) "\"")) " (" ({:pi-confirm "Pi's dialog"} (:via s) (name (:via s))) ", " (clock (:admitted-at s)) ")"
                              (when-not (admitted? g sid) " — ended (no longer admitted)"))))
                     (when m [(str "    REFUSING evaluations: evaluation " (:eval m) " (" (name (:outcome m)) ", " (clock (:at m)) ") may still run; `formwork attach --ack` after checking")])

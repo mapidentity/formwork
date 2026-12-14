@@ -184,6 +184,7 @@
                    (.close w) (deref mcp 10000 nil)
                    (get-in r [:result :content 0 :text]))))]
     (try
+      (hook! "agent-1")              ; the developer admits a session that has started
       (grant! srv ["agent-1"])
       (is (str/includes? (call "agent-1") "=> 42"))
       (is (str/includes? (call "agent-2") "not admitted"))

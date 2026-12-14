@@ -53,6 +53,13 @@
   "Settings that make formwork run project code automatically (see the namespace doc)."
   #{:verify/auto})
 
+(defn attach-dir
+  "Where `formwork attach` keeps its grants: $XDG_CONFIG_HOME/formwork (empty: ~/.config/formwork)."
+  []
+  (str (fs/path (or (some-> (System/getenv "XDG_CONFIG_HOME") not-empty)
+                    (str (fs/path (System/getProperty "user.home") ".config")))
+                "formwork")))
+
 (defn user-config-file []
   (str (fs/path (or (System/getenv "XDG_CONFIG_HOME") (str (fs/path (System/getProperty "user.home") ".config")))
                 "formwork" "config.edn")))
