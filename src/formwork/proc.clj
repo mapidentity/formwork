@@ -56,13 +56,30 @@
   [tool]
   (let [f (str "/bin/" tool)] (if (fs/exists? f) f tool)))
 
-(defn- signal!
-  "Sends `sig` (STOP, CONT) to `pids` with the shell's `kill`; best effort."
-  [sig pids]
+(defn- guardian
+  "A shell that stops the processes whose ids formwork writes to its input, one line at a time,
+   and continues every one of them when that input ends: when formwork is done with them, fails,
+   or is itself killed half-way (the pipe closes with it). So no process stays frozen. It
+   ignores the signals a harness or a closed terminal sends. nil when it cannot be started."
+  []
+  (try (p/process {:out :discard :err :discard}
+                  (system-tool "sh") "-c"
+                  (str "trap '' HUP INT TERM PIPE; s=; "
+                       "while read -r p; do s=\"$s $p\"; kill -s STOP $p 2>/dev/null; done; "
+                       "[ -n \"$s\" ] && kill -s CONT $s 2>/dev/null; exit 0"))
+       (catch Exception _ nil)))
+
+(defn- freeze!
+  "Has `guardian` stop `pids`. Returns at once; `await-stopped!` sees them stop."
+  [guardian pids]
   (when (seq pids)
-    (try @(apply p/process {:in "" :out :discard :err :discard}
-                 (system-tool "sh") "-c" (str "kill -s " sig " \"$@\"") "sh" (map str pids))
-         (catch Exception _ nil))))
+    (let [^java.io.OutputStream in (:in guardian)]
+      (.write in (.getBytes (str (str/join " " pids) "\n")))
+      (.flush in))))
+
+(def ^:private freeze-pause-ms
+  "For tests only: a pause once the tree is frozen, so that a test can kill formwork then."
+  0)
 
 (defn- descendants-of [^java.lang.ProcessHandle h]
   (iterator-seq (.iterator (.descendants h))))
@@ -118,35 +135,42 @@
    then stopping them is not enough: a child forked in between outlives its stopped parent,
    reparented and no longer a descendant. So on POSIX systems the tree is frozen first: SIGSTOP
    to the process and, once it has stopped, to each descendant found, listing again until a
-   listing finds no new one (a stopped process starts nothing). Then SIGTERM to each, with the
-   start-time check of ProcessHandle, and SIGCONT so that they act on it; on Linux SIGKILL
-   instead to one that ignores or blocks SIGTERM: a shell stopped where it blocks signals around
-   a fork (dash does) would, once continued, start one more process before acting on it. On
-   Windows, or when the process has already ended, it is babashka.process's destroy-tree. A
-   process that had already left the tree (a daemon that detached itself) is not found either
-   way."
+   listing finds no new one (a stopped process starts nothing), for 2 s at most. Then SIGTERM to
+   each, with the start-time check of ProcessHandle, and SIGCONT so that they act on it (a JVM
+   then runs its shutdown hooks); on Linux SIGKILL instead to one that ignores or blocks
+   SIGTERM: a shell stopped where it blocks signals around a fork (dash does) would, once
+   continued, start one more process before acting on it. The stops and the final SIGCONT go
+   through a `guardian`, so that the tree is continued even if formwork is killed half-way or
+   fails: never left frozen. On Windows, when the process has already ended, or when no guardian
+   can be started, it is babashka.process's destroy-tree. A process that had already left the
+   tree (a daemon that detached itself) is not found either way."
   [proc]
   (let [^java.lang.ProcessHandle root (.toHandle ^Process (:proc proc))
         pid #(.pid ^java.lang.ProcessHandle %)]
-    (if (or (fs/windows?) (not (.isAlive root)))
-      (p/destroy-tree proc)
-      (let [deadline (+ (System/currentTimeMillis) 2000)]   ; a process that cannot stop now
-        (signal! "STOP" [(pid root)])
-        (await-stopped! [(pid root)] deadline)
-        (let [found (loop [seen {}]
-                      (let [fresh (remove #(contains? seen (pid %)) (descendants-of root))]
-                        (if (or (empty? fresh) (>= (System/currentTimeMillis) deadline))
-                          (concat (vals seen) fresh)
-                          (do (signal! "STOP" (map pid fresh))
-                              (await-stopped! (map pid fresh) deadline)
-                              (recur (into seen (map (juxt pid identity)) fresh))))))
+    (if-let [g (and (not (fs/windows?)) (.isAlive root) (guardian))]
+      (try
+        (let [deadline (+ (System/currentTimeMillis) 2000)]   ; a process that cannot stop now
+          (freeze! g [(pid root)])
+          (await-stopped! [(pid root)] deadline)
+          (let [found (loop [seen {}]
+                        (let [fresh (remove #(contains? seen (pid %)) (descendants-of root))]
+                          (if (or (empty? fresh) (>= (System/currentTimeMillis) deadline))
+                            (concat (vals seen) fresh)
+                            (do (freeze! g (map pid fresh))
+                                (await-stopped! (map pid fresh) deadline)
+                                (recur (into seen (map (juxt pid identity)) fresh))))))
                 all (cons root found)
                 held (holding-term (map pid all))]
+            (when (pos? freeze-pause-ms) (Thread/sleep (long freeze-pause-ms)))
             (run! #(if (held (pid %))
                      (.destroyForcibly ^java.lang.ProcessHandle %)
                      (.destroy ^java.lang.ProcessHandle %))
-                  all)
-            (signal! "CONT" (map pid all)))))
+                  all)))
+        (finally
+          ;; the guardian continues every process it stopped once its input ends
+          (try (.close ^java.io.OutputStream (:in g)) (catch Exception _ nil))
+          (deref g 2000 nil)))
+      (p/destroy-tree proc))
     proc))
 
 (defn run

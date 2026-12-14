@@ -222,6 +222,40 @@
         (run! #(.destroyForcibly ^java.lang.ProcessHandle %)
               (processes (fn [cl] (or (str/ends-with? cl (str "-c " script)) (re-find #"(^|/)sleep 3015$" cl)))))))))
 
+(defn- frozen
+  "Those of `handles` stopped by a signal (state T), as \"pid command line\"."
+  [handles]
+  (keep (fn [^java.lang.ProcessHandle h]
+          (let [st (str/trim (:out (p/shell {:out :string :err :string :continue true}
+                                            (if (fs/exists? "/bin/ps") "/bin/ps" "ps") "-o" "stat=" "-p" (str (.pid h)))))]
+            (when (str/starts-with? st "T")
+              (str (.pid h) " " (.orElse (.commandLine (.info h)) "")))))
+        handles))
+
+(deftest formwork-killed-while-stopping-leaves-nothing-frozen
+  ;; formwork freezes a command's processes before ending them. Killed in between (a harness
+  ;; that follows SIGTERM with SIGKILL), it must not leave them stopped for good: a shell that
+  ;; handles SIGTERM, like a JVM, would wait for a SIGCONT that never comes. A test-only pause
+  ;; once the tree is frozen makes the moment certain.
+  (let [script "trap 'exit 0' TERM; sleep 3016 & sleep 3016 & wait"
+        mine #(processes (fn [cl] (or (str/ends-with? cl (str "-c " script)) (re-find #"(^|/)sleep 3016$" cl))))]
+    (try
+      (let [child (p/process {:out :discard :err :discard}
+                             "bb" "-cp" (str (fs/absolutize "src")) "-e"
+                             (str "(require 'formwork.proc) (alter-var-root #'formwork.proc/freeze-pause-ms (constantly 5000)) "
+                                  "(formwork.proc/run \".\" [\"sh\" \"-c\" " (pr-str script) "] {:timeout-ms 600000})"))]
+        (loop [n 0] (when (and (< n 200) (< (count (left nil 3016)) 2)) (Thread/sleep 50) (recur (inc n))))
+        (is (= 2 (count (left nil 3016))) "both sleeps run")
+        (stop! child)                     ; SIGTERM: formwork freezes the tree, then pauses
+        (Thread/sleep 1500)
+        (is (= 3 (count (frozen (mine)))) "the tree is frozen while formwork holds it")
+        (.destroyForcibly (.toHandle ^java.lang.Process (:proc child)))   ; SIGKILL, mid-stop
+        (Thread/sleep 1000)
+        (is (empty? (frozen (mine))) "nothing is left frozen")
+        (is (= 3 (count (mine))) "they run on, as when formwork is killed before any stop"))
+      (finally
+        (run! #(.destroyForcibly ^java.lang.ProcessHandle %) (mine))))))
+
 (deftest flooding-test-output
   (let [dir (project! "flood" (assoc bb-project ".formwork.edn"
                                      "{:test {:command [\"sh\" \"-c\" \"yes 'a line of output' | head -c 30000000; echo; echo 'Ran 1 tests containing 1 assertions.'; echo '1 failures, 0 errors.'; exit 1\"]}}\n"))
