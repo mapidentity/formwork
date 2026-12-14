@@ -122,6 +122,26 @@
         (is (= :output (get-in r [:interrupt :reason])))
         (is (some #{"interrupt"} (fake/ops-received srv)))))))
 
+(deftest values-exceptions-and-messages-are-bounded
+  (testing "more than 100 values for one form are cut"
+    (with-fake (fn [m] (case (get m "op")
+                         "eval" (conj (vec (repeat 150 {"value" "1"})) {"status" ["done"]})
+                         [{"status" ["done"]}]))
+      (fn [_ c]
+        (let [r (n/evaluate! c {:sid "s" :code "x" :deadline (dl 3000) :grace-ms 500})]
+          (is (= 100 (count (:values r))))
+          (is (contains? (:cut r) :values))))))
+  (testing "an exception's text is cut to the value bound"
+    (with-fake (fn [m] (case (get m "op")
+                         "eval" [{"ex" (apply str (repeat 10000 "e")) "root-ex" (apply str (repeat 10000 "r"))} {"status" ["eval-error" "done"]}]
+                         [{"status" ["done"]}]))
+      (fn [_ c]
+        (let [r (n/evaluate! c {:sid "s" :code "x" :deadline (dl 3000)})]
+          (is (= [3000 3000] [(count (:ex r)) (count (:root-ex r))]))))))
+  (testing "a message keeping more than 1 MiB in all ends the connection"
+    (is (= :too-large (kind #(n/read-message (ByteArrayInputStream.
+                                              (n/encode (into {} (for [i (range 8)] [(str "k" i) (apply str (repeat 200000 "a"))]))))))))))
+
 (deftest a-broken-connection-is-lost-and-not-retried
   (with-fake (fake/basic (fn [_] :close))
     (fn [srv c]

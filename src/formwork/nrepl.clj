@@ -31,8 +31,12 @@
   {:string-bytes (* 256 1024)     ; kept per string; the rest is read and dropped
    :skip-bytes (* 64 1024 1024)   ; dropped per message before the connection is given up
    :items 10000                   ; per list or map
+   :message-bytes (* 1024 1024)   ; kept per message (strings, keys and numbers); more ends the connection
    :depth 16
-   :queue 1024})
+   :queue 1024
+   :replies 1000                  ; per request, before it is given up
+   :values 100                    ; per evaluated form, before the evaluation is interrupted
+   :statuses 64})                 ; distinct statuses kept per request
 
 ;; ------------------------------------------------------------------ bencode
 
@@ -66,9 +70,12 @@
           (do (read-byte in true) (recur (dec left))))))))
 
 (defn- read-string-bytes
-  "A byte string of declared length `n`: [text cut?]."
+  "A byte string of declared length `n`: [text cut?]. `skipped` counts the bytes dropped (slot 0)
+   and kept (slot 1) in this message."
   [^InputStream in n ^longs skipped lim]
   (let [keep-n (min n (:string-bytes lim))
+        _ (aset skipped 1 (+ (aget skipped 1) keep-n))
+        _ (when (> (aget skipped 1) (:message-bytes lim limits)) (fail :too-large "a message too large to keep"))
         bs (.readNBytes in (int keep-n))]
     (when (< (alength bs) keep-n) (fail :truncated "the connection closed inside a string"))
     (when (> n keep-n)
@@ -120,7 +127,7 @@
   ([in] (read-message in limits))
   ([^InputStream in lim]
    (let [b (read-byte in false)
-         skipped (long-array 1)
+         skipped (long-array 2)
          v (read-value in b 0 skipped lim)]
      (if (map? v) v (fail :malformed "a message that is not a map")))))
 
@@ -242,6 +249,7 @@
               (::error m) {:id id :replies replies :done? false :error (::error m)}
               (not= id (get m "id")) (do (swap! (:ignored conn) inc) (recur replies))
               (contains? (statuses m) "done") {:id id :replies (conj replies m) :done? true}
+              (>= (count replies) (:replies limits)) {:id id :replies replies :done? false :error :too-large}
               :else (recur (conj replies m)))))))))
 
 (defn describe
@@ -308,7 +316,8 @@
       (let [now (now-ms)
             reason (cond (:interrupt st) nil
                          (>= now deadline) :deadline
-                         (contains? (:cut st) :output) :output)]
+                         (contains? (:cut st) :output) :output
+                         (contains? (:cut st) :values) :output)]
         (if reason
           ;; time is up, or the output cap was reached: interrupt our own evaluation, once
           (if (not interrupt?)
@@ -338,15 +347,18 @@
                         cut-out (when-let [s (get m "out")] (add out (str s)))
                         cut-err (when-let [s (get m "err")] (add err (str s)))
                         v (get m "value")
-                        st (cond-> (update st :statuses into ss)
+                        cap (fn [x] (let [x (str x)] (if (> (count x) value-cap) (subs x 0 value-cap) x)))
+                        room-for-value? (< (count (:values st)) (:values limits))
+                        st (cond-> (update st :statuses (fn [s] (into s (take (max 0 (- (:statuses limits) (count s)))) ss)))
                              (or cut-out cut-err) (update :cut conj :output)
-                             (some? v) (update :values conj (let [v (str v)] (if (> (count v) value-cap) (subs v 0 value-cap) v)))
+                             (and (some? v) room-for-value?) (update :values conj (cap v))
+                             (and (some? v) (not room-for-value?)) (update :cut conj :values)
                              (or (and (some? v) (> (count (str v)) value-cap))
                                  (contains? (::cut m) "value")
                                  (contains? ss "nrepl.middleware.print/truncated")) (update :cut conj :value)
-                             (contains? m "ex") (assoc :ex (str (get m "ex")))
-                             (contains? m "root-ex") (assoc :root-ex (str (get m "root-ex")))
-                             (contains? m "ns") (assoc :ns (str (get m "ns"))))]
+                             (contains? m "ex") (assoc :ex (cap (get m "ex")))
+                             (contains? m "root-ex") (assoc :root-ex (cap (get m "root-ex")))
+                             (contains? m "ns") (assoc :ns (let [n (str (get m "ns"))] (subs n 0 (min 200 (count n))))))]
                     (if (contains? ss "done")
                       (let [all (:statuses st)]
                         (assoc st :out (str out) :err (str err)
