@@ -546,3 +546,8 @@ Code and in Pi, the agent's edit to a view was followed by "loaded src/demo/ui/v
 left it". The broader interactive runs (loop-design.md §14, run 11, in Claude Code, Pi and Qwen
 Code) used the release candidate 67e32ca, before the M1 fix; that fix is covered by automated
 tests only. Overhead against 0.3.0: loop-design.md §12.
+
+The repository audit after the tag (all history: no keys, e-mail addresses or private names; the
+only local paths are `/home/me/…` samples in the docs) found one stray file in the tag: `--help`
+at the top, a measurement script's output committed by mistake. It is removed on main
+(6625352) and named in the release notes; the tag is not moved.
