@@ -4,7 +4,7 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## 0.4.1 — unreleased, prepared for review
+## 0.4.1 — 2026-12-14
 
 A maintenance release.
 
