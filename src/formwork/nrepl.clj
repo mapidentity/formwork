@@ -147,6 +147,19 @@
 
 (defn- hex8 [] (format "%08x" (.nextInt (java.security.SecureRandom.))))
 
+(def ^:private quickack
+  "Linux's TCP_QUICKACK, when this Java offers it."
+  (try (eval 'jdk.net.ExtendedSocketOptions/TCP_QUICKACK) (catch Throwable _ nil)))
+
+(defn- quickack!
+  "Acknowledges received data at once (Linux; elsewhere nothing). An nREPL server writes a
+   reply's messages one by one, and with Nagle's algorithm on its side a delayed acknowledgement
+   from here held each evaluation's last message back for about 40 ms. Linux falls back to
+   delayed acknowledgements after each exchange, so this is set after every send and receive."
+  [^Socket s]
+  (when quickack
+    (try (.setOption s ^java.net.SocketOption quickack true) (catch Throwable _ nil))))
+
 (defn connect
   "Connects to `host`:`port` within `connect-ms` and starts the reader thread. Returns the
    connection: {:socket :local-port :queue …}. Throws on failure (the caller decides what it
@@ -162,7 +175,7 @@
           reader (Thread.
                   (fn []
                     (try
-                      (loop [] (.put q (read-message in lim)) (recur))
+                      (loop [] (let [m (read-message in lim)] (quickack! s) (.put q m)) (recur))
                       (catch Throwable e
                         (try (.put q {::error (or (::kind (ex-data e)) :closed) ::detail (ex-message e)})
                              (catch Throwable _ nil))))))]
@@ -194,6 +207,7 @@
     (try
       (.write out (encode (assoc msg "id" id)))
       (.flush out)
+      (quickack! (:socket conn))
       id
       (catch Throwable e
         (reset! (:broken conn) :lost)
