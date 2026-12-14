@@ -157,30 +157,48 @@
 
 ;; ------------------------------------------------------------------ commands the project runs
 
-(defn- running? [marker]
-  (some #(str/includes? (str (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")) marker)
-        (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
+(defn- processes [pred]
+  (filter #(pred (str (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")))
+          (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
+
+(defn- left
+  "What still runs of a test command `sh -c script` that starts `sleep n`s: the sleeps themselves
+   and the shell, as \"pid command line\". Only these: a process that merely mentions the
+   numbers (a terminal running these tests, say) is not one of them. With `script` nil, the
+   sleeps only."
+  [script & ns]
+  (map #(str (.pid ^java.lang.ProcessHandle %) " " (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) ""))
+       (processes (fn [cl] (or (and script (str/ends-with? cl (str "-c " script)))
+                               (some #(re-find (re-pattern (str "(^|/)sleep " % "$")) cl) ns))))))
+
+(defn- stop!
+  "SIGTERM to a process started with babashka.process, as a harness that gives up on a hook
+   sends it. Through its ProcessHandle: Process.destroy also closes the output being read."
+  [proc]
+  (.destroy (.toHandle ^java.lang.Process (:proc proc))))
 
 (deftest test-runs-leave-no-processes
   (testing "a test command that runs past the hook's budget is stopped with everything it started"
-    (let [dir (project! "slow" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3011 & sleep 3012\"]}}\n"))]
+    (let [script "sleep 3011 & sleep 3012"
+          dir (project! "slow" (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))]
       (hook dir {:hook_event_name "SessionStart"})
       (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n(defn add [a b] (+ b a))\n")
       (let [r (fw dir ["verify" "--budget" "2"])]
         (is (str/includes? (:out r) "take longer than 2 s")))
       (Thread/sleep 500)
-      (is (not (running? "sleep 3011")))
-      (is (not (running? "sleep 3012")))))
+      (is (empty? (left script 3011 3012)))))
   (testing "and when formwork itself is stopped (a harness that gives up on a hook)"
-    (let [dir (project! "stopped" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3013 & sleep 3014\"]}}\n"))
+    (let [script "sleep 3013 & sleep 3014"
+          dir (project! "stopped" (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))
           proc (p/process {:dir dir :out :string :err :out :env (env)} launcher "verify" "--force")]
-      (loop [n 0] (when (and (< n 100) (not (running? "sleep 3014"))) (Thread/sleep 100) (recur (inc n))))
-      (is (running? "sleep 3014"))
-      (.destroy ^java.lang.Process (:proc proc))   ; SIGTERM
+      ;; wait for the sleeps themselves: the shell, whose command line names them both, runs
+      ;; before it has started either
+      (loop [n 0] (when (and (< n 100) (< (count (left nil 3013 3014)) 2)) (Thread/sleep 100) (recur (inc n))))
+      (is (= 2 (count (left nil 3013 3014))) "both sleeps run")
+      (stop! proc)
       @proc
       (Thread/sleep 500)
-      (is (not (running? "sleep 3013")))
-      (is (not (running? "sleep 3014"))))))
+      (is (empty? (left script 3013 3014))))))
 
 (deftest flooding-test-output
   (let [dir (project! "flood" (assoc bb-project ".formwork.edn"
