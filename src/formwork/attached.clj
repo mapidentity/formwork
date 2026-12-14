@@ -240,11 +240,9 @@
               (recur more results)
               {:results results :outcome (:outcome r) :unsent more :interrupt (:interrupt r)})))))))
 
-(defn- result-text [{:keys [g d who ns-name eval-id started ms root fix results outcome unsent interrupt reason revoked? cut]}]
+(defn- result-text [{:keys [g d who ns-name eval-id started ms root results outcome unsent interrupt reason revoked? cut]}]
   (str (label {:g g :d d :who who :ns ns-name :eval-id eval-id :started started :ms ms
                :load (when (loop-on? root) (load-line root (:session who) (:runtime g))) :cut cut :interrupt interrupt})
-       (when (= :repaired (:status fix))
-         (str "\n;; note: unbalanced delimiters were fixed before evaluation (" (:summary fix) ")"))
        (let [t (transcript results)] (when-not (str/blank? t) (str "\n" t)))
        "\n;; outcome: " (cond
                           (and (= :refused outcome) revoked?) (str "stopped: " reason)
@@ -348,6 +346,26 @@
               :else (in-session conn d ctx)))
           (finally (nrepl/close! conn))))))))
 
+(defn confirm-message
+  "What Pi's dialog says: it admits this one session to the grant `g` the developer gave in a
+   terminal; it authorizes no runtime of its own."
+  [g who]
+  (let [c #(attach/clean % true)
+        sid (str (:session who))]
+    (str "This Pi session asks to evaluate code in the process you attached in your terminal.\n"
+         "  project   " (c (:root g)) "\n"
+         "  runtime   " (:runtime g) ", pid " (:pid g) ", started " (attach/clock (:process-start g)) "\n"
+         "  endpoint  nREPL" (when (:nrepl g) (str " " (c (:nrepl g)))) " on 127.0.0.1:" (:port g)
+         ", identity checked by the operating system before each call\n"
+         "  session   pi " (c (subs sid 0 (min 8 (count sid)))) (when (:label who) (str " \"" (c (:label who)) "\"")) "\n"
+         "  scope     this session only, any code it sends, until the grant ends: "
+         (attach/day-clock (:expires-at g)) ", or earlier if you revoke it (`formwork attach --off`)"
+         " or the process changes\n"
+         "The code runs in your application with its full rights. It shares the application's live state"
+         " (its data, atoms, connections), can change it, and can have side effects such as writes or"
+         " network calls; revoking stops later calls but undoes nothing. \"No\" admits nothing: you"
+         " can still admit this session in a terminal (`formwork attach --admit`).")))
+
 (defn run
   "Evaluates `code` for the agent session `who` ({:session :harness :label}) in the project's
    attached process. Returns {:status :ok|:failed :outcome kw :text}, or, for Pi before its
@@ -356,13 +374,16 @@
    (Pi's dialog was answered yes), :confirm-check (the caller can show a dialog)."
   [root code who {:keys [ns runtime timeout admit-confirmed confirm-check]}]
   (let [timeout-s (min (max (or (some-> timeout str parse-long) 30) 1) 600)
-        fix (repair/repair code)
-        code (if (= :repaired (:status fix)) (:text fix) code)
+        ;; the whole code is read first, with formwork's reader check (which evaluates nothing):
+        ;; code that does not read is refused, none of it is sent, and nothing is repaired, so
+        ;; that what runs in the developer's process is what the agent wrote
+        problem (when-not (str/blank? code) (repair/check code))
         scratch? (str/blank? ns)
-        forms (when-not (= :failed (:status fix)) (try (top-level-forms code) (catch Exception _ nil)))]
+        forms (when-not problem (try (top-level-forms code) (catch Exception _ nil)))]
     (cond
       (str/blank? code) (refuse "no code.")
-      (= :failed (:status fix)) (refuse (str (repair/describe (:error fix)) "."))
+      problem (refuse (str "the code does not read as Clojure, so none of it was sent: " (repair/describe problem)
+                           ". Correct the code and call again (formwork does not repair code for attached evaluation)."))
       (empty? forms) (refuse "no forms in the code.")
       (refusal code scratch?) (refuse (refusal code scratch?))
       :else
@@ -380,10 +401,7 @@
           {:status :confirm
            :confirm {:grant (:grant g)
                      :title "Evaluate in your running process?"
-                     :message (str "The agent asks to evaluate code in your running process: runtime " (:runtime g)
-                                   ", pid " (:pid g) " (" (attach/clean (:root g) true) "), nREPL on 127.0.0.1:" (:port g) ".\n"
-                                   "Allow this Pi session to do so while the grant lasts (until " (attach/day-clock (:expires-at g)) ")? "
-                                   "The code runs with the process's full rights.")}
+                     :message (confirm-message g who)}
            :text "Waiting for the user's confirmation in Pi."}
           (not admitted?)
           (refuse (str "this agent session is not admitted to the attached runtime " (:runtime g)
@@ -396,7 +414,7 @@
                   (refuse (str "the attached process changed: " (:reason v) ". The grant is withdrawn; "
                                "the developer can attach again with `formwork attach` once the process runs.")))
               (or (:value (with-lock g #(attempt {:g g :who who :forms forms :scratch? scratch? :ns ns
-                                                  :timeout-s timeout-s :root root :fix fix})))
+                                                  :timeout-s timeout-s :root root})))
                   (refuse (if (attach/private? (attach/state-dir))
                             "another formwork evaluation in this process did not finish within 10 s. Try again later."
                             (str "formwork's state directory " (attach/state-dir) " is not private (only you may read and"

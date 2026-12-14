@@ -158,6 +158,16 @@
       (first (:format tasks)) (assoc :format/command (:command (first (:format tasks))))
       (first (:test tasks)) (assoc :test/command (:command (first (:test tasks)))))))
 
+(defn attached-eval-wanted?
+  "Has the user asked for attached evaluation where they can switch it on: FORMWORK_TOOLS, or else
+   their own configuration? Reads no project file (cheap enough for every hook); whether it is on
+   for a project is `(value config :tools)`, where a project's .formwork.edn can still leave it off."
+  []
+  (contains? (if-let [env (some-> (System/getenv "FORMWORK_TOOLS") str/trim not-empty)]
+               (set (map kw (words env)))
+               (or (:tools (from-file (read-user-config))) #{}))
+             :attached-eval))
+
 (defn resolve-config
   "{setting {:value v :source s}} for the project inventory `inv` (formwork.discovery) and the
    invocation options `opts`. :source is one of invocation, formwork (with :file), project,

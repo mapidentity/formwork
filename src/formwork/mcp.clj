@@ -84,14 +84,16 @@
 
    "attached-eval"
    {:name "clj_attached_eval"
-    :description (str "Evaluate Clojure code in the developer's own running process (their application, with its live state), "
-                      "through its nREPL. Works only after the developer attached that process in a terminal (`formwork attach`) "
-                      "and admitted this session; otherwise it says so, and there is nothing to look for. Use it to look at the "
-                      "running application: what a function returns with the live data, what an atom or component holds, why a "
-                      "value differs from what the source suggests. Definitions go into your own scratch namespace. It never loads "
-                      "code: edit the files, and the project's own loader loads them and reports. Do not start, stop or reset the "
-                      "application. Results are observations of one process at one moment, not verification. Not clj_eval: "
-                      "clj_eval runs in a separate REPL that formwork starts.")
+    :description (str "Optional. Evaluates Clojure code in the developer's own running process (their application, with its live "
+                      "state), through its nREPL, only as far as the developer authorized it: they attach the process in a terminal "
+                      "(`formwork attach`) and admit this session. Without that it says so; there is nothing to work around. Use "
+                      "it to look at the running application: what a function returns with the live data, what an atom or "
+                      "component holds, why a value differs from what the source suggests. It is not read-only: what your code "
+                      "does happens in the developer's process. Definitions go into your own scratch namespace. The code must "
+                      "read as Clojure: malformed code is refused, not repaired. It never loads code: edit the files, and the "
+                      "project's own loader loads them and reports. Do not start, stop or reset the application. Results are "
+                      "observations of one process at one moment, not verification. Not clj_eval: clj_eval runs in a separate "
+                      "REPL that formwork starts.")
     :inputSchema {:type "object"
                   :properties {:code {:type "string" :description "Clojure code: one or more forms, evaluated one at a time"}
                                :ns {:type "string" :description "Optional: a loaded namespace of the application to evaluate in (to reach private functions). Default: your scratch namespace"}
@@ -154,16 +156,28 @@
       (when (some? id)
         {:jsonrpc "2.0" :id id :error {:code -32601 :message (str "Method not found: " method)}}))))
 
+(defn offered
+  "The tool definitions this server offers of `selected` (names). Attached evaluation is offered
+   where it is supported: under Claude Code, which tells its MCP servers their session
+   (formwork.attach/supported-harnesses)."
+  [selected]
+  (let [harness? (seq ((requiring-resolve 'formwork.attach/env-session-ids)))]
+    (mapv tool-defs (filter #(and (tool-defs %) (or harness? (not= "attached-eval" %))) selected))))
+
 (defn serve
   "Reads requests from stdin until it closes. stdout carries only protocol messages."
   [{:keys [project tools]}]
   (let [root (project/root (or project "."))
         selected (or (some-> tools (str/split #",")) default-tools)
         unknown (remove tool-defs selected)
-        tools (mapv tool-defs (filter tool-defs selected))
+        harness? (seq ((requiring-resolve 'formwork.attach/env-session-ids)))
+        tools (offered selected)
         out *out*]
     (when (seq unknown)
       (binding [*out* *err*] (println "formwork mcp: unknown tools ignored:" (str/join ", " unknown))))
+    (when (and (some #{"attached-eval"} selected) (not harness?))
+      (binding [*out* *err*]
+        (println "formwork mcp: clj_attached_eval is not offered: attached evaluation is supported in Claude Code (which sets CLAUDE_CODE_SESSION_ID) and Pi only")))
     (try (project/snapshot! root {}) (catch Exception _ nil))
     (binding [*out* *err*]                       ; nothing but protocol messages may reach stdout
       (loop []

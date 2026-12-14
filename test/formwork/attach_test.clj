@@ -441,6 +441,81 @@
     (is (str/includes? (:text (attach/revoke! *root* {})) "Revoked 1 grant"))
     (is (empty? (attach/grants)))))
 
+(deftest malformed-code-is-refused-before-anything-is-sent
+  (with-fake echo
+    (fn [srv]
+      (session! "agent-1" "claude-code")
+      (grant! (:port srv))
+      (doseq [[code words] [["(+ 1 2" "unbalanced delimiters"]
+                            ["(+ 1 2))" "unbalanced delimiters"]
+                            ["(def x 1) (swap! a inc) (+ 1" "unbalanced delimiters"]   ; a later form: the earlier ones do not run
+                            ["(str \"abc)" "string"]
+                            ["{:a 1 :a 2}" "duplicate key"]
+                            ["(inc 08)" "Invalid number"]]]
+        (let [r (attached/run *root* code who {})]
+          (is (= :refused (:outcome r)) code)
+          (is (str/includes? (:text r) "does not read as Clojure, so none of it was sent") code)
+          (is (str/includes? (:text r) words) code)
+          (is (str/includes? (:text r) "does not repair") code)))
+      (is (zero? @(:connections srv)) "no connection, so no form reached the process")
+      (testing "well-formed code is sent as written"
+        (attached/run *root* "(+ 1   2)" who {})
+        (is (= ["(+ 1   2)"] (map #(get % "code") (rest (filter #(= "eval" (get % "op")) @(:received srv))))))))))
+
+(deftest reading-the-code-evaluates-none-of-it
+  (let [marker (str (fs/path (attach/state-dir) "read-eval-ran"))
+        spit-form (str "#=(clojure.java.io/make-parents \"" marker "\") #=(clojure.core/spit \"" marker "\" \"ran\")")]
+    (is (nil? (attached/refusal spit-form true)) "no textual refusal is involved")
+    (attached/run *root* (str spit-form " (+ 1") who {})
+    (#'formwork.repair/check spit-form)
+    (is (not (fs/exists? marker)) "neither the check nor the refusal evaluates a read-time form")))
+
+(deftest only-the-validated-harnesses
+  (let [parent (#'attach/parent-proc)]
+    (testing "Claude Code through the MCP server"
+      (loop/register! "qwen-1" *root* {:harness "qwen-code" :procs [parent] :started? true})
+      (with-redefs [attach/env-session-ids (constantly ["qwen-1"])]
+        (is (str/includes? (:error (attach/identify-session {:via-env? true})) "supported in Claude Code and Pi only"))))
+    (testing "Pi through its extension"
+      (loop/register! "qwen-2" *root* {:harness "qwen-code" :procs (loop/ancestry) :started? true :key-hash (attach/sha256-hex "k")})
+      (with-redefs [endpoint/reads-a-terminal? (constantly true)]
+        (is (str/includes? (:error (attach/identify-session {:session "qwen-2" :key "k"})) "supported in Claude Code and Pi only"))))
+    (testing "the MCP server offers the tool only under Claude Code"
+      (with-redefs [attach/env-session-ids (constantly [])]
+        (is (= ["clj_eval"] (mapv :name (mcp/offered ["eval" "attached-eval"])))))
+      (with-redefs [attach/env-session-ids (constantly ["s"])]
+        (is (= ["clj_eval" "clj_attached_eval"] (mapv :name (mcp/offered ["eval" "attached-eval"]))))))))
+
+(deftest pis-dialog-says-what-it-admits
+  (let [g (assoc (grant! 41234) :nrepl "1.5.1")
+        m (attached/confirm-message g {:session "01a273b3-17bc" :harness "pi" :label "fix the tags"})]
+    (doseq [part [(str "project   " *root*) "runtime   r0000000000000001, pid " "nREPL 1.5.1 on 127.0.0.1:41234"
+                  "identity checked by the operating system" "session   pi 01a273b3 \"fix the tags\""
+                  "this session only" (attach/day-clock (:expires-at g)) "formwork attach --off"
+                  "live state" "side effects" "undoes nothing" "formwork attach --admit"]]
+      (is (str/includes? m part) part))))
+
+(deftest a-repository-grants-nothing
+  ;; a project can register the tool (its .mcp.json may start `formwork mcp --tools attached-eval`)
+  ;; but neither configuration nor trust authorizes a runtime or admits a session
+  (let [inv {:formwork-config {:file "x/.formwork.edn"
+                               :config {:tools ["eval" "attached-eval"] :attach {:hours 9999 :sessions :all}
+                                        :loop {:enabled true :follow-restarts true}}}}]
+    (with-redefs [config/trusted? (constantly true)]
+      (is (= #{:eval} (config/value (config/resolve-config inv {}) :tools)) "not even when trusted")))
+  (with-fake echo
+    (fn [srv]
+      (session! "agent-1" "claude-code")
+      (let [call (fn [] (with-redefs [attach/identify-session (constantly who)]
+                          ((get-in mcp/tool-defs ["attached-eval" :call]) *root* {:code "(+ 1 2)"})))]
+        (testing "registered by the project, without a grant: not attached"
+          (is (str/includes? (:text (call)) "no runtime is attached")))
+        (testing "with the developer's grant, a session they did not admit: not admitted"
+          (let [g (grant! (:port srv) {:sessions []})]
+            (is (str/includes? (:text (call)) "not admitted"))
+            (is (= [g] (attach/grants)) "no admission, no new grant, the same expiry")))
+        (is (zero? @(:connections srv)))))))
+
 (deftest the-tool-is-off-by-default
   (is (not-any? #{"attached-eval"} mcp/default-tools))
   (is (= "clj_attached_eval" (get-in mcp/tool-defs ["attached-eval" :name])))

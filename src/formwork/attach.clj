@@ -218,10 +218,21 @@
          (when ph {:pid (.pid ph) :start (some-> (.startInstant (.info ph)) (.orElse nil) str)}))
        (catch Exception _ nil)))
 
+(def supported-harnesses
+  "The harnesses attached evaluation is validated with, and how each calls it: Claude Code
+   through formwork's MCP server, Pi through formwork's extension. Others (Qwen Code among them:
+   it passes its session id as Claude Code does, which alone does not establish that the
+   authorization behaves as it should) are refused."
+  {"claude-code" :mcp "pi" :extension})
+
 (defn env-session-ids
-  "The session ids the harness put in this process's environment."
+  "The session id Claude Code put in this MCP server's environment."
   []
-  (keep #(some-> (System/getenv %) str/trim not-empty) ["CLAUDE_CODE_SESSION_ID" "QWEN_CODE_SESSION_ID"]))
+  (keep #(some-> (System/getenv %) str/trim not-empty) ["CLAUDE_CODE_SESSION_ID"]))
+
+(defn- unsupported [harness]
+  (str "attached evaluation is supported in Claude Code and Pi only"
+       (when harness (str "; this session's harness is " (clean harness true)))))
 
 (defn identify-session
   "The agent session calling, as far as it can be established:
@@ -252,6 +263,7 @@
             (not (endpoint/reads-a-terminal? (parent-proc)))
             {:error "Pi is not running in a terminal: attached evaluation serves interactive Pi sessions only"}
             (integer? (:ended-at e)) {:error "this agent session has ended"}
+            (not= :extension (supported-harnesses (:harness e))) {:error (unsupported (:harness e))}
             :else {:session session :harness (:harness e) :label (:label e)}))
     (let [ids (env-session-ids)
           parent (parent-proc)
@@ -261,12 +273,14 @@
           latest (last (sort-by #(or (:proc-since %) 0) of-parent))
           candidates (filter (fn [id] (some #(and (= id (:session %)) (mine %)) regs)) ids)]
       (cond
-        (empty? ids) {:error "the harness did not tell this MCP server its session (CLAUDE_CODE_SESSION_ID or QWEN_CODE_SESSION_ID)"}
+        (empty? ids) {:error (str "the harness did not tell this MCP server its session (CLAUDE_CODE_SESSION_ID): "
+                                  (unsupported nil))}
         (or (nil? parent) (nil? (:start parent))) {:error "the harness process that started this MCP server cannot be identified"}
         (empty? candidates) {:error "the session this MCP server was started for is not registered by formwork's hooks for this harness process (are formwork's hooks installed?)"}
         (not= (:session latest) (first candidates))
         {:error "this MCP server was started for an earlier session of the harness (after /clear, /resume or a session switch it keeps the old one); reconnect formwork's MCP server (Claude Code: /mcp, then Reconnect)"}
         (integer? (:ended-at latest)) {:error "this agent session has ended"}
+        (not= :mcp (supported-harnesses (:harness latest))) {:error (unsupported (:harness latest))}
         :else {:session (:session latest) :harness (:harness latest) :label (:label latest)}))))
 
 ;; ------------------------------------------------------------------ discovery and identity

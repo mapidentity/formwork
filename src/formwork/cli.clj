@@ -218,7 +218,7 @@ Common options: --project DIR (default: nearest project root above the current d
           loop? (and (loop-present?) (:enabled (loop-settings root opts)))
           attach? (and (not loop?)
                        (or (fs/exists? (fs/path (config/attach-dir) "attach.edn"))
-                           (attached-eval-on? root opts)))]
+                           (config/attached-eval-wanted?)))]
       (when (or loop? attach?)
         ((loop-fn 'register!) (:session opts) root
                               {:harness (:harness opts)
