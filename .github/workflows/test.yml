@@ -74,7 +74,7 @@ jobs:
         run: |
           for f in unit.log e2e.log report.log; do
             [ -f "$f" ] || continue
-            msg=$(grep -E "^Ran [0-9]+ tests|failures, .* errors|^skipped:|^  skipped|dependency check" "$f" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
+            msg=$(grep -E "^Ran [0-9]+ tests|failures, .* errors|^skipped:|^  skipped|^measured:|dependency check" "$f" | sed 's/%/%25/g; s/\r//g' | awk '{printf "%s%%0A", $0}')
             echo "::notice title=${{ matrix.os }} $f::$msg"
           done
   pi-extension:

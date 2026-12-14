@@ -190,7 +190,8 @@
         (let [port (:port srv)]
           ((:stop srv))
           (grant! port)
-          (is (str/includes? (:text (attached/run *root* "(+ 1 2)" who {})) "nothing listens"))))
+          ;; Linux knows that nothing listens; macOS's targeted lsof only that this process does not
+          (is (re-find #"nothing listens|does not listen" (:text (attached/run *root* "(+ 1 2)" who {}))))))
       (is (zero? @(:connections srv))))))
 
 (deftest uncertain-evaluations-block-the-next-one

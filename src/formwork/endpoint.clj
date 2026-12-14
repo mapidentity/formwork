@@ -140,7 +140,9 @@
   (let [files (lsof "-nP" "-a" "-p" (str pid) (str "-iTCP:" port) "-sTCP:LISTEN" "-Fn")]
     (cond
       (nil? files) {:ok? false :reason :lsof-failed}
-      (empty? files) {:ok? false :reason :another-process}
+      ;; lsof looks at this process only: nothing listening and another process listening
+      ;; look the same, and formwork does not search further
+      (empty? files) {:ok? false :reason :not-held}
       (some #(let [[h pt] (split-endpoint (get % "n" ""))] (or (not= port pt) (not (mac-loopback? h)))) files)
       {:ok? false :reason :not-loopback}
       :else {:ok? true :sockets (mapv #(get % "f") files)})))
@@ -203,6 +205,7 @@
    :another-user "the socket belongs to another user"
    :not-loopback "the server listens on more than the loopback interface"
    :another-process "the port is served by another process than the runtime's"
+   :not-held "the runtime's process does not listen on the port (nothing does, or another process does)"
    :connection-not-found "the server side of formwork's connection was not found"
    :lsof-failed "lsof did not answer"
    :unsupported-system "endpoints cannot be verified on this system"})

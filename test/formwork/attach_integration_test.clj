@@ -97,6 +97,12 @@
     (testing "identity: the listening socket is the server's, and not this process's"
       (is (:ok? (endpoint/listener (:pid srv) (:port srv))))
       (is (= :another-process (:reason (endpoint/listener (.pid (java.lang.ProcessHandle/current)) (:port srv))))))
+    (let [g (first (attach/grants))
+          median (fn [f] (let [ts (sort (for [_ (range 7)] (let [t (System/nanoTime)] (f) (/ (- (System/nanoTime) t) 1e6))))]
+                           (format "%.1f" (nth ts 3))))]
+      (println (str "measured: " label " on " (name (endpoint/platform)) ": identity check (listener) "
+                    (median #(attach/verify g)) " ms, attached evaluation of (+ 1 2) "
+                    (median #(attached/run *root* "(+ 1 2)" who {})) " ms (medians of 7)")))
     (let [dev (developer (:port srv))
           before-file (fs/read-all-bytes (port-file))]
       (try
@@ -135,7 +141,7 @@
 
 (deftest jvm-nrepl-servers
   (if-not (fs/which "clojure")
-    (println "jvm-nrepl-servers: skipped (no Clojure CLI on the PATH)")
+    (println "skipped: jvm-nrepl-servers (no Clojure CLI on the PATH)")
     (doseq [[v cider?] [["1.5.1" true] ["1.8.0" false]]]
       (let [srv (start-jvm! v cider?)]
         (try (exercise srv (str "nREPL " v (when cider? " with cider-nrepl")))
