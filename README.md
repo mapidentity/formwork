@@ -11,7 +11,7 @@ connecting developer intent, source code, runtime state and verifiable feedback.
 the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
 in this README works without it.
 
-**Version 0.4.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Version 0.4.1: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "formwork",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Formwork is a lightweight, model- and harness-agnostic tooling layer that provides AI coding agents with automatic Clojure syntax repair, project-aware diagnostics, and bounded execution. Needs Babashka.",
   "author": {
     "name": "mapidentity"
