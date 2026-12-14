@@ -4,6 +4,37 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.4.1 — 2026-12-14
+
+A maintenance release.
+
+### Fixed
+
+- **Stopping a command now also stops the processes it starts while being stopped.** formwork
+  stops a test or REPL command when it times out, when the agent's harness ends formwork, and
+  when the command is left running. Before, a process started between the listing of the
+  command's processes and their end could keep running, adopted by init. This explains the macOS
+  CI failure after the 0.4.0 tag. formwork now freezes the whole tree before ending it. On
+  Linux it kills a process that would otherwise ignore or postpone SIGTERM. A small helper
+  shell resumes the frozen processes even if formwork itself is killed half-way, so none stays
+  stopped for good
+  ([docs/DESIGN.md](docs/DESIGN.md#after-040-stopping-a-command-while-it-starts-processes-tested)).
+  Stopping takes 6–90 ms (1 to 1,000 processes), against one listing before. Repeated runs on
+  Linux and macOS found no leak; that does not prove that none can happen.
+- The process-cleanup test now waits for the processes it checks, and watches only its own.
+
+### Changed for existing users
+
+- Nothing to do. formwork-report is unchanged apart from its version string: projects can keep
+  `v0.4.0`.
+- The stray `--help` file of the 0.4.0 tag is not in 0.4.1.
+
+### Known limitations
+
+- As in 0.4.0. A process that has already detached itself from the command's tree is not
+  stopped. On macOS, a shell stopped while it blocks SIGTERM could still start one more process:
+  formwork cannot read signal masks there, and this was not seen in 30 macOS stops.
+
 ## 0.4.0 — 2026-12-14
 
 The live loop, Step 0, experimental ([docs/loop-design.md](docs/loop-design.md)): the first step

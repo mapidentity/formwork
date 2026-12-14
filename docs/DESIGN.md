@@ -527,9 +527,9 @@ and on the JVM, and every git-dependency check.
 After the tag, one macOS run (02caa4e, a commit that changed only docs and the example patches)
 failed `test-runs-leave-no-processes`: 500 ms after formwork was sent SIGTERM, the test command's
 background child (`sleep 3013`) was still listed. The code that stops a command's processes
-(`proc.clj`) is unchanged since 0.3.0, and the test passed in every other run on both
-platforms, including the tag's and the next commit's. One failure does not say whether the
-runner was slow or the stop can race on macOS; this stays open.
+(`proc.clj`) was unchanged since 0.3.0, and the test passed in every other run on both
+platforms, including the tag's and the next commit's. It was a real defect, which the test's
+timing exposed: see the next section.
 
 From GitHub, each as a new unprivileged user:
 - **Pi 1.9.1:** pinned `@v0.4.0`; an unpinned install put back at `v0.3.0` moved to 0.4.0 with
@@ -551,10 +551,144 @@ From GitHub, each as a new unprivileged user:
 GitHub installation and the local model, on conj-2026 with the application running. In Claude
 Code and in Pi, the agent's edit to a view was followed by "loaded src/demo/ui/views.clj as you
 left it". The broader interactive runs (loop-design.md §14, run 11, in Claude Code, Pi and Qwen
-Code) used the release candidate 67e32ca, before the M1 fix; that fix is covered by automated
-tests only. Overhead against 0.3.0: loop-design.md §12.
+Code) used the release candidate 67e32ca, before the M1 fix. That fix was exercised in real
+sessions after the tag (below). Overhead against 0.3.0: loop-design.md §12.
 
 The repository audit after the tag (all history: no keys, e-mail addresses or private names; the
 only local paths are `/home/me/…` samples in the docs) found one stray file in the tag: `--help`
 at the top, a measurement script's output committed by mistake. It is removed on main
 (6625352) and named in the release notes; the tag is not moved.
+
+### After 0.4.0: stopping a command while it starts processes **[tested]**
+
+The macOS failure had two parts.
+
+- **The test** waited until a process whose command line contained `sleep 3014` ran. The shell
+  `sh -c "sleep 3013 & sleep 3014"` matched at once, before it had started either sleep, so
+  formwork could be stopped while the shell was still starting `sleep 3013`. The test now waits
+  until both sleeps run. It also watches only its own processes: its old cleanup and checks
+  matched any process mentioning the marker, another shell's included (1371ca4).
+- **The stop** was babashka.process's `destroy-tree`. It lists the descendants, then sends
+  SIGTERM to the root and to each process listed. A process that a member of the tree starts
+  between the listing and its own end is not in the list. When its parent ends, init adopts it
+  and it keeps running. **[measured, Linux]** 0.4.0's code, stopping a command that starts a
+  child every few hundred microseconds:
+  - through formwork, 4 of 4 stops left 1–4 processes;
+  - with `destroy-tree` alone, 5 of 6 stops did.
+
+  3.5 s later the leftover processes still ran, with parent pid 1. So it was not a zombie, not a
+  slow exit, and not a pid taken for another process: they were never signalled. The macOS
+  failure fits this pattern: the process left was the one the shell starts in the background.
+  On Linux the 0.4.0 test itself never failed: 0 of 40 runs under 48 busy processes on 24 CPUs.
+  Load widens the window but does not cause the leak.
+
+**The fix** (d7704db, a8bf381, and the guardian below) stops the tree before ending it:
+1. SIGSTOP to the root. formwork waits until it is stopped.
+2. It lists the descendants and stops each new one, until a listing finds none: a stopped
+   process starts nothing. This phase is bounded by 2 s.
+3. SIGTERM to each process found (through `ProcessHandle`, which checks the process's start
+   time), then SIGCONT to all, so that they act on it.
+
+Load revealed one more case. dash blocks all signals while it forks (strace:
+`rt_sigprocmask(SIG_BLOCK, ~[])` before `clone`). A shell stopped inside that window keeps
+SIGTERM pending; once continued, it finishes the fork and only then ends. That one child was
+started after the last listing: it survived in 1–6 of 16–40 loaded stops. On Linux formwork
+therefore reads each process's signal masks in `/proc` and sends SIGKILL to a process that
+blocks or ignores SIGTERM. macOS's `ps` cannot show the masks (`ps: sigignore: keyword not
+found`), so there every process gets SIGTERM.
+
+| run | 0.4.0's stop | the fix |
+|---|---|---|
+| Linux (24 CPUs), the new test (two stops of a command that keeps starting processes), 36 busy processes | failed 8 of 8 runs | passed 12 of 12; after a8bf381, 8 of 8 |
+| Linux, 40 stops of such a command under load, each checked for any survivor | | 0 of 40 left a process |
+| GitHub `ubuntu-latest`, 15 runs of both tests (30 stops of such a command) | at least 10 stops left 1–5 processes | 15 of 15 runs passed |
+| GitHub `macos-latest`, the same | at least 8 stops left 1 process | 15 of 15 runs passed |
+
+The GitHub runs come from a temporary workflow on a branch since deleted; the annotation that
+carries their output is cut at 4,096 characters, hence "at least". These runs make leaks of this
+kind much less likely; they do not show that none can happen.
+
+**The review before the release** (2026-12-14) went through the cases below. It found one defect,
+introduced by the fix: a formwork killed while it held the tree frozen left it frozen for good.
+A process that handles SIGTERM, a JVM or a shell with a trap, waits for the SIGCONT that formwork
+was about to send. That took a harness sending SIGKILL a few milliseconds after SIGTERM: in 24
+runs with SIGKILL 0 to 55 ms after SIGTERM, 4 left processes stopped, all at 0 or 5 ms
+**[tested]**; with 0.4.0's code, none did. Now the stops go through a *guardian*: a small shell
+that formwork starts for each stop. It stops the processes formwork names on its input and, when
+that input ends, continues all of them. The input ends when formwork is done, when it fails, and
+when it is killed, since the pipe closes with it. The guardian ignores SIGHUP, SIGINT, SIGTERM
+and SIGPIPE. After this change, 0 of 48 such runs left anything stopped. The 8 runs killed within
+5 ms left the processes running, because formwork died before it could end them, as when it is
+killed before any stop. `formwork-killed-while-stopping-leaves-nothing-frozen` pauses formwork
+once the tree is frozen, kills it then, and fails when the guardian does not continue the tree.
+
+| case | what happens |
+|---|---|
+| a process started while the tree is being stopped | frozen with the rest: listing repeats until nothing new appears. A process started after the last listing by a shutdown handler (a JVM shutdown hook, a shell's trap) is not stopped |
+| a process that ignores or blocks SIGTERM | Linux: SIGKILL, so it runs no shutdown handler. macOS: SIGTERM only, as in 0.4.0, so a process that ignores it keeps running |
+| a process that does not stop | the freeze waits 2 s at most (a process in uninterruptible sleep stops only when it leaves it), then ends what it found |
+| a process that ends while it is examined | every read of `/proc` or `ps` is guarded, and ended processes are skipped |
+| a reused process id | SIGTERM and SIGKILL go through `ProcessHandle`, which checks the start time. SIGSTOP and SIGCONT are sent by number: a process that ended and whose id was reused within the milliseconds between a listing and the signal would be stopped and continued, not ended. Not observed |
+| a signal that cannot be sent | `kill` goes on with the other ids. If no guardian can be started, the stop is 0.4.0's `destroy-tree` |
+| an exception, an interrupted thread | the guardian's input is closed in a `finally`, so the tree is continued |
+| formwork killed half-way | nothing stays frozen (above). What formwork had not yet ended keeps running. A SIGKILL to formwork's whole process group ends the tree with it, except a member that moved to another group, which stays frozen |
+| JVM shutdown hooks | they run: a JVM started by `run` and stopped at its deadline ran its hook **[tested]**. JVMs and Babashka neither block nor ignore SIGTERM (checked in `/proc`) |
+| the time it takes | the freeze is bounded by 2 s, and the wait for the guardian by 2 s more. **[measured, Linux, idle]** 6 ms for 1 process, 15 ms for 100, 90 ms for 1,000. Under load (36 busy processes), 0 of 40 stops of a forking command left a process |
+| whose processes | only the process `run` started and its descendants. formwork's own REPL daemon is stopped separately. Nothing here, nor any other code path, signals a process formwork did not start |
+
+**Linux and macOS differ** in three ways:
+- **Signal masks.** Linux shows them in `/proc`, so a process that blocks or ignores SIGTERM gets
+  SIGKILL. macOS's `ps` has no such columns (`ps: sigignore: keyword not found`), so every
+  process gets SIGTERM.
+- **SIGTERM to a stopped process.** On Linux it ends a stopped process whose action is the
+  default at once. On macOS it stays pending until SIGCONT. Both are covered by the final
+  SIGCONT.
+- **Stop state.** On Linux it is read from `/proc/<pid>/stat`, on macOS from `ps`, which costs a
+  process per check.
+
+A process that ignores SIGTERM ends with exit 137 (SIGKILL), others with 143.
+
+Not changed:
+- A process that had already left the tree (a daemon that detached itself) is not found, as
+  before.
+- On Windows, or when the root has already ended, the stop is `destroy-tree`.
+- On macOS, a shell stopped while it blocks SIGTERM would still start one more process; this
+  was not seen in the 30 macOS stops.
+- A tree still changing after 2 s is ended with what was found by then.
+
+### After 0.4.0: the live loop in real sessions **[tested]**
+
+The M1 race (a repaired edit that the project loads before the hook records it, fixed in
+b6fc87a) had been covered by automated tests only. On 2026-12-14 it was exercised in real
+sessions, with conj-2026 running with its patched watcher (200 ms polling). Each harness ran as
+a new unprivileged user, with the formwork 0.4.0 installation from GitHub, in its interactive
+terminal interface, with the local Qwen model. Each edit was one the agent was asked to make
+one closing parenthesis short, so formwork repaired it. 24 busy processes on 24 CPUs widened
+the window between the repair's write and its record (the lint runs in between).
+
+| harness | repaired edits | the project loaded the repair before the hook recorded it | what the agent was told |
+|---|---|---|---|
+| Claude Code 2.1.346 | 5 (4 under load) | 2: 108 ms and 75 ms before the record | every time, "loaded src/demo/ui/views.clj as you left it" |
+| Pi 1.9.1 | 8, under load | 1: 52 ms before | the same |
+
+In each race the load came after the repair reached the disk (36–288 ms after) and was credited
+to it. These are demonstrations of the fixed path, not a rate.
+
+parens-to-production 409213d, with the example patch as published, used formwork-report at
+`:git/tag "v0.4.0" :git/sha "f501162"`, resolved from GitHub into that user's git cache. Its
+own hot reload reported as `hot-reload`. In Claude Code:
+- a plain edit to a view was "loaded … as you left it", and the page showed it;
+- a repaired edit (one `]` short) was repaired, loaded and shown;
+- a call to an undefined function produced clj-kondo's finding and the project's compiler
+  message (`Unable to resolve symbol: tt in this context`, line 288, column 58). Stop kept the
+  agent working once; the agent reverted the edit, and the reverted text was reported loaded.
+
+Substitutions, as in examples/loop/README.md:
+- a stand-in for the Tailwind CLI that writes nothing;
+- libvips's tools installed;
+- Datomic in memory.
+
+Claude Code offered the project's two MCP servers (`clojure-mcp`, `playwright`). Both were left
+disabled: Claude Code recorded that choice in the local copy's `.claude/settings.local.json`,
+and neither server ran.
+

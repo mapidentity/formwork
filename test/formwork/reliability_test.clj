@@ -157,30 +157,104 @@
 
 ;; ------------------------------------------------------------------ commands the project runs
 
-(defn- running? [marker]
-  (some #(str/includes? (str (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")) marker)
-        (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
+(defn- processes [pred]
+  (filter #(pred (str (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) "")))
+          (iterator-seq (.iterator (java.lang.ProcessHandle/allProcesses)))))
+
+(defn- left
+  "What still runs of a test command `sh -c script` that starts `sleep n`s: the sleeps themselves
+   and the shell, as \"pid command line\". Only these: a process that merely mentions the
+   numbers (a terminal running these tests, say) is not one of them. With `script` nil, the
+   sleeps only."
+  [script & ns]
+  (map #(str (.pid ^java.lang.ProcessHandle %) " " (.orElse (.commandLine (.info ^java.lang.ProcessHandle %)) ""))
+       (processes (fn [cl] (or (and script (str/ends-with? cl (str "-c " script)))
+                               (some #(re-find (re-pattern (str "(^|/)sleep " % "$")) cl) ns))))))
+
+(defn- stop!
+  "SIGTERM to a process started with babashka.process, as a harness that gives up on a hook
+   sends it. Through its ProcessHandle: Process.destroy also closes the output being read."
+  [proc]
+  (.destroy (.toHandle ^java.lang.Process (:proc proc))))
 
 (deftest test-runs-leave-no-processes
   (testing "a test command that runs past the hook's budget is stopped with everything it started"
-    (let [dir (project! "slow" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3011 & sleep 3012\"]}}\n"))]
+    (let [script "sleep 3011 & sleep 3012"
+          dir (project! "slow" (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))]
       (hook dir {:hook_event_name "SessionStart"})
       (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n(defn add [a b] (+ b a))\n")
       (let [r (fw dir ["verify" "--budget" "2"])]
         (is (str/includes? (:out r) "take longer than 2 s")))
       (Thread/sleep 500)
-      (is (not (running? "sleep 3011")))
-      (is (not (running? "sleep 3012")))))
+      (is (empty? (left script 3011 3012)))))
   (testing "and when formwork itself is stopped (a harness that gives up on a hook)"
-    (let [dir (project! "stopped" (assoc bb-project ".formwork.edn" "{:test {:command [\"sh\" \"-c\" \"sleep 3013 & sleep 3014\"]}}\n"))
+    (let [script "sleep 3013 & sleep 3014"
+          dir (project! "stopped" (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))
           proc (p/process {:dir dir :out :string :err :out :env (env)} launcher "verify" "--force")]
-      (loop [n 0] (when (and (< n 100) (not (running? "sleep 3014"))) (Thread/sleep 100) (recur (inc n))))
-      (is (running? "sleep 3014"))
-      (.destroy ^java.lang.Process (:proc proc))   ; SIGTERM
+      ;; wait for the sleeps themselves: the shell, whose command line names them both, runs
+      ;; before it has started either
+      (loop [n 0] (when (and (< n 100) (< (count (left nil 3013 3014)) 2)) (Thread/sleep 100) (recur (inc n))))
+      (is (= 2 (count (left nil 3013 3014))) "both sleeps run")
+      (stop! proc)
       @proc
       (Thread/sleep 500)
-      (is (not (running? "sleep 3013")))
-      (is (not (running? "sleep 3014"))))))
+      (is (empty? (left script 3013 3014))))))
+
+(deftest a-process-started-while-formwork-stops-is-stopped-too
+  ;; Listing the descendants and then stopping them (babashka.process's destroy-tree, used up to
+  ;; 0.4.0) let a child forked in between outlive its stopped parent, reparented to pid 1 and no
+  ;; longer listed. With this command, 7 of 8 such stops left 2–6 sleeps on Linux; two stops
+  ;; per run make a miss unlikely. A stop between the two forks of the test above is the same race.
+  (let [script (str "i=0; while [ $i -lt 5000 ]; do sleep 3015 & i=$((i+1)); "
+                    "[ $i -eq 20 ] && : > forking; j=0; while [ $j -lt 200 ]; do j=$((j+1)); done; done; wait")]
+    (try
+      (doseq [run ["forking-1" "forking-2"]]
+        (let [dir (project! run (assoc bb-project ".formwork.edn" (pr-str {:test {:command ["sh" "-c" script]}})))
+              proc (p/process {:dir dir :out :string :err :out :env (env)} launcher "verify" "--force")]
+          (loop [n 0] (when (and (< n 400) (not (fs/exists? (fs/path dir "forking")))) (Thread/sleep 10) (recur (inc n))))
+          (is (fs/exists? (fs/path dir "forking")) "the command is starting processes")
+          (stop! proc)   ; while it forks
+          @proc
+          (Thread/sleep 500)
+          (let [l (left script 3015)]
+            (is (empty? l) (str run ": nothing it started is left; left: " (vec (take 3 l)) " of " (count l))))))
+      (finally
+        (run! #(.destroyForcibly ^java.lang.ProcessHandle %)
+              (processes (fn [cl] (or (str/ends-with? cl (str "-c " script)) (re-find #"(^|/)sleep 3015$" cl)))))))))
+
+(defn- frozen
+  "Those of `handles` stopped by a signal (state T), as \"pid command line\"."
+  [handles]
+  (keep (fn [^java.lang.ProcessHandle h]
+          (let [st (str/trim (:out (p/shell {:out :string :err :string :continue true}
+                                            (if (fs/exists? "/bin/ps") "/bin/ps" "ps") "-o" "stat=" "-p" (str (.pid h)))))]
+            (when (str/starts-with? st "T")
+              (str (.pid h) " " (.orElse (.commandLine (.info h)) "")))))
+        handles))
+
+(deftest formwork-killed-while-stopping-leaves-nothing-frozen
+  ;; formwork freezes a command's processes before ending them. Killed in between (a harness
+  ;; that follows SIGTERM with SIGKILL), it must not leave them stopped for good: a shell that
+  ;; handles SIGTERM, like a JVM, would wait for a SIGCONT that never comes. A test-only pause
+  ;; once the tree is frozen makes the moment certain.
+  (let [script "trap 'exit 0' TERM; sleep 3016 & sleep 3016 & wait"
+        mine #(processes (fn [cl] (or (str/ends-with? cl (str "-c " script)) (re-find #"(^|/)sleep 3016$" cl))))]
+    (try
+      (let [child (p/process {:out :discard :err :discard}
+                             "bb" "-cp" (str (fs/absolutize "src")) "-e"
+                             (str "(require 'formwork.proc) (alter-var-root #'formwork.proc/freeze-pause-ms (constantly 5000)) "
+                                  "(formwork.proc/run \".\" [\"sh\" \"-c\" " (pr-str script) "] {:timeout-ms 600000})"))]
+        (loop [n 0] (when (and (< n 200) (< (count (left nil 3016)) 2)) (Thread/sleep 50) (recur (inc n))))
+        (is (= 2 (count (left nil 3016))) "both sleeps run")
+        (stop! child)                     ; SIGTERM: formwork freezes the tree, then pauses
+        (Thread/sleep 1500)
+        (is (= 3 (count (frozen (mine)))) "the tree is frozen while formwork holds it")
+        (.destroyForcibly (.toHandle ^java.lang.Process (:proc child)))   ; SIGKILL, mid-stop
+        (Thread/sleep 1000)
+        (is (empty? (frozen (mine))) "nothing is left frozen")
+        (is (= 3 (count (mine))) "they run on, as when formwork is killed before any stop"))
+      (finally
+        (run! #(.destroyForcibly ^java.lang.ProcessHandle %) (mine))))))
 
 (deftest flooding-test-output
   (let [dir (project! "flood" (assoc bb-project ".formwork.edn"

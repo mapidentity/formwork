@@ -11,7 +11,7 @@ connecting developer intent, source code, runtime state and verifiable feedback.
 the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
 in this README works without it.
 
-**Version 0.4.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Version 0.4.1: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -55,7 +55,7 @@ You need **[Babashka](https://babashka.org)** (tested with 1.13.231; older versi
 ```sh
 pi install git:github.com/mapidentity/formwork            # for you
 pi install -l git:github.com/mapidentity/formwork         # for this project only (.pi/settings.json)
-pi install git:github.com/mapidentity/formwork@v0.4.0     # pinned to a release
+pi install git:github.com/mapidentity/formwork@v0.4.1     # pinned to a release
 ```
 
 | | |
@@ -78,7 +78,7 @@ Inside Claude Code: `/plugin marketplace add mapidentity/formwork`, then
 | | |
 |---|---|
 | update | `claude plugin marketplace update formwork`, then `claude plugin update formwork@formwork`. Updates arrive with each release (a new version number) |
-| pin | `claude plugin marketplace add mapidentity/formwork#v0.4.0` |
+| pin | `claude plugin marketplace add mapidentity/formwork#v0.4.1` |
 | uninstall | `claude plugin uninstall formwork@formwork`, then `claude plugin marketplace remove formwork` |
 | commands | `/formwork:doctor`, `/formwork:setup`, `/formwork:trust`. While the plugin is enabled, `formwork` is also a command in the agent's shell, unless another `formwork` comes first on your `PATH` (`doctor` tells you) |
 
@@ -89,7 +89,7 @@ git clone https://github.com/mapidentity/formwork
 ln -s "$PWD/formwork/bin/formwork" ~/.local/bin/formwork
 ```
 
-Update with `git pull`, pin with `git checkout v0.4.0`, and uninstall by removing the link and
+Update with `git pull`, pin with `git checkout v0.4.1`, and uninstall by removing the link and
 the clone. For Qwen Code, Codex CLI and other hook-based harnesses, MCP, or any other harness,
 see [docs/configuration.md](docs/configuration.md#command-line).
 
@@ -200,8 +200,8 @@ see it. It is a git dependency at formwork's release tag, with no package of its
 {:aliases
  {:dev {:extra-deps {io.github.mapidentity/formwork-report
                      {:git/url "https://github.com/mapidentity/formwork.git"
-                      :git/tag "v0.4.0"
-                      :git/sha "f501162"
+                      :git/tag "v0.4.1"
+                      :git/sha "cbb0d19"
                       :deps/root "report"}}}}}
 ```
 
