@@ -720,3 +720,51 @@ with `test/perf/overhead.clj` and the hooks alone, against 0.4.1, alternating, o
     1,174–1,182 and 1,066–1,137;
   - warm: 92, 116–117 and 529–534 ms, against 92–93, 117 and 527–529.
 - Every other operation of `overhead.clj` stayed within 10 ms of 0.4.1's spread.
+
+### Release testing (0.5.0) **[tested]**
+
+Released on 2026-12-14: tag `v0.5.0` (tag object e0267d6) names 1a97fc9. Before the tag, on
+the release tree:
+- unit tests: 104 tests, 706 assertions;
+- end to end: 60 tests, 342 assertions on Linux and 344 on macOS. This includes three real
+  nREPL servers (1.5.1 with cider-nrepl 0.58.0, 1.8.0, Babashka's) and the research plan's
+  four arms;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and every
+  git-dependency check;
+- the Pi extension's scenarios;
+- clj-kondo without warnings, and `claude plugin validate .`.
+
+CI passed on Linux, macOS and the Pi job at the branch's head (c25e8aa), at the release commit
+and at the coordinate commit (53e581f). The formatter download did not fail this time. The
+final runs with real harnesses and the local model, on the release candidate, are in
+[examples/attach/README.md](../examples/attach/README.md#the-final-runs-050).
+
+From GitHub, each as a new unprivileged user:
+- **Pi 1.9.1:** pinned `@v0.5.0`. An unpinned install put back at `v0.4.1` moved to 0.5.0
+  with `pi update --extensions`.
+- **Claude Code 2.1.346:** a pinned marketplace `#v0.5.0`. A 0.4.1 plugin moved to 0.5.0 with
+  `claude plugin marketplace update formwork` and `claude plugin update formwork@formwork`.
+- **The command line:** a clone at `v0.4.1` updated with `git pull`, then pinned with
+  `git checkout v0.5.0`.
+- **formwork-report:** `:git/tag "v0.5.0" :git/sha "1a97fc9" :deps/root "report"`, with empty
+  caches. The Clojure CLI resolved one classpath entry, `report/src`, with nothing outside the
+  `:dev` alias. Babashka resolved the same with no Java on the `PATH`, and ran no other
+  program. formwork's own code was absent in both.
+- **Attached evaluation with the installed copies:** conj-2026 78d75fc, adapted with main's
+  patches, resolved the library at v0.5.0 from GitHub and reported. `formwork attach` came
+  from Pi's installation.
+  - In Pi, its dialog admitted the session and the evaluation completed.
+  - In Claude Code, the installed plugin and a project `.mcp.json` registered the tool. Claude
+    Code first asked whether to use the project's server ("Continue without using this MCP
+    server" was the default). With the server in use but the session not admitted, the call
+    was refused: "this agent session is not admitted". After `formwork attach --admit`, it
+    gave `=> 8`.
+
+The earlier tags are unchanged: v0.2.0 c3e77ca, v0.3.0 3241be2, v0.4.0 f501162, v0.4.1
+cbb0d19. The history since v0.4.1 holds no keys, e-mail addresses or private names; its only
+local paths are the `/home/you/app` samples in the docs.
+
+Not covered:
+- interactive harness sessions on macOS;
+- Windows, where attached evaluation is refused;
+- Qwen Code, which is refused by design.
