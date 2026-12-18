@@ -770,7 +770,7 @@ Not covered:
 - Qwen Code, which is refused by design.
 
 
-## 10. 0.5.1 (prepared for review, not released)
+## 10. 0.5.1
 
 0.5.1 changes attached evaluation's textual safeguards, and nothing else in behaviour.
 
@@ -838,9 +838,10 @@ On the candidate's commit, on Linux:
 - the Pi extension's scenarios;
 - clj-kondo without warnings, and `claude plugin validate .`.
 
-**Not yet done.** These need the owner's authorization:
-- CI on Linux, macOS and Pi needs the branch pushed;
-- installs from GitHub need the tag.
+**CI** on GitHub (Linux, macOS, and the Pi extension on Linux), all jobs passed with the
+counts above; end to end gave 362 assertions there, where the Clojure CLI runs the JVM test:
+- the release branch, ff00d96: run 50400859950;
+- `main` after the merge, d01623f: run 50401892664.
 
 Real harness sessions with a model were not run. The integration with the harnesses is
 unchanged, and the owner asked that no experiment be launched. formwork-report is unchanged

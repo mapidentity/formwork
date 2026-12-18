@@ -4,7 +4,7 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## 0.5.1 — unreleased, prepared for review
+## 0.5.1 — 2026-12-18
 
 A maintenance release of attached evaluation's safeguards.
 
@@ -55,8 +55,24 @@ A maintenance release of attached evaluation's safeguards.
 
 ### Known limitations
 
-- As in 0.5.0. The refusals are textual checks of the code as written. Code can make the same
-  changes indirectly (`eval`, `resolve`, a function of its own). They are not a sandbox.
+The safeguards that remain incomplete:
+- **Textual checks, not a sandbox.** The refusals read the code as written. Code can make the
+  same changes indirectly: `eval` of a form it builds, `resolve` and then a call, a function of
+  its own, or Java interop other than `.setAccessible`.
+- **The application's state is not guarded.** Changes through its atoms, agents and refs
+  (`reset!`, `swap!`, `send`) are accepted by design, and so are calls of its own functions.
+  The lifecycle check goes by the name only, so a function that reseeds or resets state under
+  another name passes. The tool's description asks the agent to change only what the task needs
+  and to put back what it changes. That is guidance, not a check, and its effect is not
+  measured.
+- **Other routes are outside formwork:** requests to the application's HTTP interface, and
+  anything the agent does from a shell (an nREPL client of its own, the developer's terminal).
+- **Scratch definitions stay** in the developer's process until it restarts. formwork removes
+  nothing, not even the scratch namespaces.
+- **Not yet tried with agents.** 0.5.1's refusals were tested against real nREPL servers, not in
+  agent sessions with a model.
+- The rest as in 0.5.0: experimental, off by default; Windows refused; Qwen Code and other MCP
+  clients are not offered the tool; each session is admitted on its own.
 
 ## 0.5.0 — 2026-12-14
 
