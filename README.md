@@ -61,6 +61,7 @@ pi install git:github.com/mapidentity/formwork@v0.5.1     # pinned to a release
 | | |
 |---|---|
 | update | `pi update --extensions` (a pinned install stays at its tag) |
+| move a pin | `pi install git:github.com/mapidentity/formwork@v0.5.1` replaces the pinned entry |
 | uninstall | `pi remove git:github.com/mapidentity/formwork` (`-l` for a project install: Pi asks you to trust the project, or pass `--approve`) |
 | try without installing | `git clone https://github.com/mapidentity/formwork` and `pi -e formwork/adapters/pi/formwork.ts` |
 | commands | `/formwork` (doctor), `/formwork setup`, `/formwork trust`, `/formwork config`, `/formwork version` |
@@ -79,6 +80,7 @@ Inside Claude Code: `/plugin marketplace add mapidentity/formwork`, then
 |---|---|
 | update | `claude plugin marketplace update formwork`, then `claude plugin update formwork@formwork`. Updates arrive with each release (a new version number) |
 | pin | `claude plugin marketplace add mapidentity/formwork#v0.5.1` |
+| move a pin | `claude plugin marketplace remove formwork` (this uninstalls the plugin), then `claude plugin marketplace add mapidentity/formwork#v0.5.1` and `claude plugin install formwork@formwork`. Adding the marketplace at another tag while it is there is refused |
 | uninstall | `claude plugin uninstall formwork@formwork`, then `claude plugin marketplace remove formwork` |
 | commands | `/formwork:doctor`, `/formwork:setup`, `/formwork:trust`. While the plugin is enabled, `formwork` is also a command in the agent's shell, unless another `formwork` comes first on your `PATH` (`doctor` tells you) |
 

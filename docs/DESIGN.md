@@ -846,3 +846,48 @@ counts above; end to end gave 362 assertions there, where the Clojure CLI runs t
 Real harness sessions with a model were not run. The integration with the harnesses is
 unchanged, and the owner asked that no experiment be launched. formwork-report is unchanged
 apart from its version string, so the coordinate stays `v0.5.0`.
+
+### Release testing (0.5.1) **[tested]**
+
+Released on 2026-12-18: tag `v0.5.1` (tag object 838d5e2) names df39ac7, the release commit on
+`main`. CI passed on Linux, macOS and the Pi job at the release commit (run 50403114867: unit
+106 tests, 746 assertions; end to end 60 tests, 362 assertions; the reporting library 16 tests,
+84 assertions, twice; the Pi scenarios) and at the coordinate commit, d0ad2ba (run
+50404680753), which moved the README's install pins to `v0.5.1`.
+
+From GitHub, each as a new unprivileged user, on Linux:
+- **Pi 1.9.1:**
+  - pinned `@v0.5.1`: df39ac7, `formwork 0.5.1`;
+  - a pinned `@v0.5.0` install stayed at 0.5.0 under `pi update --extensions`, and `pi install
+    …@v0.5.1` replaced its entry (one package, at 0.5.1);
+  - an unpinned install put back at `v0.5.0` moved from 1a97fc9 to d0ad2ba with `pi update
+    --extensions`;
+  - with no model configured, `pi --mode rpc` listed the extension's `/formwork` command;
+    `/formwork version` gave `formwork 0.5.1` and `/formwork` gave the doctor's report.
+- **Claude Code 2.1.346:**
+  - pinned marketplace `#v0.5.1`, then `claude plugin install`: 0.5.1, enabled;
+  - a pinned `#v0.5.0` install stayed at 0.5.0 under `claude plugin marketplace update` and
+    `claude plugin update`;
+  - `claude plugin marketplace add mapidentity/formwork#v0.5.1` over it was refused ("its
+    source doesn't match its extraKnownMarketplaces entry"). Removing the marketplace
+    uninstalled the plugin; adding it at `#v0.5.1` and installing gave 0.5.1. The README and the
+    release notes now give this route;
+  - a 0.5.0 plugin from an unpinned marketplace moved to 0.5.1 with `claude plugin marketplace
+    update formwork` and `claude plugin update formwork@formwork`;
+  - the installed copy's `bin/formwork doctor`, the command `/formwork:doctor` runs, reported
+    0.5.1 from the plugin cache.
+- **The command line:** a clone put back at `v0.5.0` updated with `git pull`, then pinned with
+  `git checkout v0.5.1`; `formwork` on the `PATH` was that installation.
+
+In every case the doctor reported the defaults as in 0.5.0: "Agent tools: none" (attached
+evaluation off), and the live loop enabled at 2000 ms with Stop blocking. `config.clj` and
+`loop.clj` are unchanged since `v0.5.0`.
+
+The earlier tags are unchanged: v0.2.0 c3e77ca, v0.3.0 3241be2, v0.4.0 f501162, v0.4.1
+cbb0d19, v0.5.0 1a97fc9.
+
+Not covered:
+- harness sessions with a model, in either harness;
+- macOS and Windows installs (macOS ran in CI only);
+- formwork-report from GitHub with empty caches: its code is the same as 0.5.0's, which was
+  tested so at the 0.5.0 release.
