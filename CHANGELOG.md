@@ -4,6 +4,60 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.5.1 — unreleased, prepared for review
+
+A maintenance release of attached evaluation's safeguards.
+
+### Fixed
+
+- **Attached evaluation judges a change of a var or a namespace by its target.** Agent runs
+  showed two faults in 0.5.0:
+  - `ns-unmap`, sent from the agent's scratch namespace, was accepted for any namespace, so a
+    call could remove a var of the application;
+  - `alter-var-root` and `intern` were refused even on the agent's own scratch definitions.
+
+  The calls judged this way:
+  - `alter-var-root`, and `alter-meta!` and `reset-meta!` of a var;
+  - `intern`, `ns-unmap` and `ns-unalias`;
+  - the methods of `clojure.lang.Var` and `clojure.lang.Namespace` that do the same.
+
+  They are accepted in the agent's own scratch namespace: written as `*ns*` or by its full name,
+  a var defined in the same call, or a var named in full. Anywhere else they are refused, and so
+  are targets the code's text does not show. The refusal says why, and names the scratch
+  namespace.
+- Removing a namespace through `clojure.lang.Namespace/remove` is refused, as `remove-ns` was.
+
+### Changed
+
+- **Two more refusals** in attached evaluation:
+  - `with-redefs` and `with-redefs-fn` of vars outside the scratch namespace. They redefine a
+    var for every thread of the developer's process while their body runs.
+  - Reflection with `.setAccessible`, which opens private fields and methods of the
+    application's or Clojure's objects.
+- **`clj_attached_eval`'s description** tells the agent that the application's data and state
+  are the developer's. The agent changes them only as far as the task asks, by any route
+  (attached evaluation, the application's HTTP interface or the developer's terminal), and puts
+  back what it changes.
+- **The README** has a new section, "Your running application's data": a suggested paragraph
+  for a project's agent instructions. It is for any agent with a shell, which can reach a running
+  application with or without formwork.
+
+### Changed for existing users
+
+- Agents may see refusals they did not see before. Examples:
+  - an application var removed with `ns-unmap`;
+  - `with-redefs` of an application or `clojure.core` function;
+  - reflection into private fields.
+- A stale var stays the developer's to remove. It is reported, never repaired, as before.
+- An unqualified var that an earlier call defined in the scratch namespace is now named in full
+  when it is changed (`#'formwork.scratch.s…/name`).
+- formwork-report is unchanged apart from its version string. Projects can keep `v0.5.0`.
+
+### Known limitations
+
+- As in 0.5.0. The refusals are textual checks of the code as written. Code can make the same
+  changes indirectly (`eval`, `resolve`, a function of its own). They are not a sandbox.
+
 ## 0.5.0 — 2026-12-14
 
 ### Added

@@ -105,8 +105,11 @@ R9). In short:
   and start time) must hold the loopback listening socket and the server side of formwork's
   connection. A change withdraws the grant. Linux, and macOS (tested automatically in CI, not in
   interactive sessions on a Mac); other systems are refused.
-- **formwork is not a sandbox.** The code has the process's full rights; the refusal of obvious
-  loading, lifecycle and exit calls is a textual check. A process of the same user, an agent's
+- **formwork is not a sandbox.** The code has the process's full rights. Two kinds of refusal
+  are textual checks:
+  - obvious loading, lifecycle and exit calls;
+  - changes of vars and namespaces outside the agent's scratch namespace, judged by their
+    target as written (since 0.5.1). A process of the same user, an agent's
   unrestricted shell included, can connect to the nREPL port itself, edit formwork's files or
   drive a terminal of its own. The terminal check and Pi's dialog are safeguards against
   accidents and a confused model. They are not proof of a person, and not a barrier against

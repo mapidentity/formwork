@@ -11,7 +11,7 @@ connecting developer intent, source code, runtime state and verifiable feedback.
 the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
 in this README works without it.
 
-**Version 0.5.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Version 0.5.1: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -234,14 +234,33 @@ formwork attach --off    # revoke
 Things to know:
 - **It is not read-only.** What the agent's code does happens in your process.
 - formwork checks the process's identity with the operating system before each call.
-- It evaluates in a scratch namespace of the agent's own, refuses malformed code instead of
-  repairing it, and refuses obvious loading and lifecycle calls.
+- It evaluates in a scratch namespace of the agent's own, and refuses:
+  - malformed code, instead of repairing it;
+  - obvious loading and lifecycle calls;
+  - changes of vars and namespaces outside the agent's scratch namespace.
 - It never loads code, restarts or ends your process: your project keeps loading its own code.
 - A result is an observation of one process at one moment, not verification.
 - formwork is not a sandbox. Processes of your own user can get around its checks.
 
 [docs/attach.md](docs/attach.md) has the details: supported harnesses and platforms, and the
 security limits.
+
+### Your running application's data
+
+An agent with a shell can reach your running application by itself, with or without formwork:
+- through its HTTP interface;
+- through its nREPL port;
+- through your terminal.
+
+formwork's checks cover only attached evaluation. If agents work next to an application you keep
+running, say in your project's instructions for agents (`CLAUDE.md`, `AGENTS.md`) whose data and
+process it is. For example:
+
+```markdown
+The development application I keep running, its data and my terminal are mine. Change its data
+or state only as far as the task asks, by any route, and put back what you change. Do not
+restart, stop or replace it, and do not type into my terminal; ask me instead.
+```
 
 ## Configuration
 
