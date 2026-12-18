@@ -217,12 +217,32 @@ Then:
   until it restarts; formwork removes nothing, not even the scratch namespaces. The agent can
   name a loaded namespace instead (`ns`); definitions are refused there. Scratch namespaces
   separate the agents' definitions; they do not isolate your application's state.
-- Refused before evaluation, by a textual check: loading code (`load`, `load-file`, `compile`,
-  `require`/`use` with `:reload`, `refresh`), changing namespaces (`ns`, `in-ns`, `remove-ns`),
-  `alter-var-root` and `intern`, lifecycle calls (`start`, `stop`, `reset`, `restart`, `go`,
-  `halt`…), dependency changes (`add-lib`, `add-deps`…), ending the process (`System/exit`,
-  `halt`, `shutdown-agents`), and definitions outside the scratch namespace. This catches the
-  obvious calls only; code can do any of this indirectly. It is not a sandbox.
+- Refused before evaluation, by a textual check:
+  - loading code (`load`, `load-file`, `compile`, `require`/`use` with `:reload`, `refresh`);
+  - changing namespaces (`ns`, `in-ns`, `remove-ns`);
+  - lifecycle calls (`start`, `stop`, `reset`, `restart`, `go`, `halt`…);
+  - dependency changes (`add-lib`, `add-deps`…);
+  - ending the process (`System/exit`, `halt`, `shutdown-agents`);
+  - definitions outside the scratch namespace;
+  - changes of vars and namespaces outside the scratch namespace:
+    - `alter-var-root`, `alter-meta!` and `reset-meta!` of a var;
+    - `intern`, `ns-unmap` and `ns-unalias`;
+    - `with-redefs` and `with-redefs-fn`;
+    - the same methods of `clojure.lang.Var` and `Namespace`;
+  - reflection with `.setAccessible`.
+
+  The changes of vars and namespaces are judged by their target as written (since 0.5.1):
+  - **Accepted** in the scratch namespace:
+    - written as `*ns*` or by its full name;
+    - a var defined by the same call;
+    - a var named in full (`#'formwork.scratch.s…/name`).
+  - **Refused:**
+    - a target in another namespace, such as `(ns-unmap 'app.core 'f)` from the scratch
+      namespace;
+    - a target the text does not show, such as an unqualified var defined by an earlier call.
+
+  This catches the obvious calls only; code can do any of this indirectly. It is not a
+  sandbox.
 - One formwork evaluation at a time per process; a second waits up to 10 seconds, then is
   refused. Other clients are not affected.
 - **Bounds:**

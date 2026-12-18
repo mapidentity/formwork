@@ -131,40 +131,179 @@
     "defprotocol" "definterface" "defstruct" "extend-type" "extend-protocol" "extend" "ns-unmap"
     "ns-unalias" "alias" "refer" "require" "use" "import" "refer-clojure"})
 
+;; What a var- or namespace-changing call changes is judged by its target, as written (0.5.1):
+;; the agent's own scratch namespace (:own, accepted), anything else (:other), an unqualified
+;; var not defined by the same code (:unsure), or a target the text does not show (:unknown).
+;; All but :own are refused, each with its own reason.
+
+(defn- content [node] (remove n/whitespace-or-comment? (n/children node)))
+(defn- args-of [node] (rest (content node)))
+
+(defn- unwrap-meta [node]
+  (if (= :meta (n/tag node)) (recur (last (content node))) node))
+
+(defn- quoted-symbol
+  "The symbol of 'sym or (quote sym), or nil."
+  [node]
+  (case (n/tag node)
+    :quote (some-> (first (content node)) symbol-of)
+    :list (let [[h a] (content node)] (when (and a (= 'quote (some-> h symbol-of))) (symbol-of a)))
+    nil))
+
+(defn- var-symbol
+  "The symbol of #'sym or (var sym), or nil."
+  [node]
+  (let [node (unwrap-meta node)]
+    (case (n/tag node)
+      :var (some-> (first (content node)) symbol-of)
+      :list (let [[h a] (content node)] (when (and a (= 'var (some-> h symbol-of))) (symbol-of a)))
+      nil)))
+
+(defn- ns-target
+  "Which namespace a namespace argument names: *ns* (the scratch namespace, when the code runs
+   there), 'sym, or (the-ns|find-ns|create-ns 'sym)."
+  [node {:keys [scratch? own] :as ctx}]
+  (let [node (unwrap-meta node)
+        s (symbol-of node)
+        q (quoted-symbol node)]
+    (cond
+      (and s (= "*ns*" (name s)) (contains? core (namespace s))) (if scratch? :own :other)
+      q (if (and own (= own (str q))) :own :other)
+      (= :list (n/tag node))
+      (let [[h a] (content node) hs (some-> h symbol-of)]
+        (if (and a hs (#{"the-ns" "find-ns" "create-ns"} (name hs)) (contains? core (namespace hs)))
+          (ns-target a ctx)
+          :unknown))
+      :else :unknown)))
+
+(defn- symbol-target
+  "Whose var a symbol names: the scratch namespace's (:own) when it is qualified with that
+   namespace, or unqualified and defined by this same code there; :unsure when it is unqualified
+   and not defined here (an earlier call's, or referred from clojure.core or the application);
+   otherwise the application's or the process's own (:other)."
+  [s {:keys [scratch? own defined]}]
+  (cond
+    (namespace s) (if (and own (= own (namespace s))) :own :other)
+    (not scratch?) :other
+    (contains? defined (name s)) :own
+    ;; defined by an earlier call, or referred from clojure.core or the application: the text
+    ;; does not say which
+    :else :unsure))
+
+(defn- var-target [node ctx]
+  (if-let [s (var-symbol node)] (symbol-target s ctx) :unknown))
+
+(def ^:private defining #{"def" "defn" "defn-" "defonce" "defmacro" "defmulti" "declare"})
+
+(defn- defined-names
+  "The unqualified names the code defines, in the namespace it runs in."
+  [calls]
+  (set (for [[s node] calls
+             :when (and (defining (name s)) (contains? core (namespace s)))
+             a (let [as (args-of node)] (if (= "declare" (name s)) as (take 1 as)))
+             :let [v (some-> a unwrap-meta symbol-of)]
+             :when (and v (nil? (namespace v)))]
+         (name v))))
+
+(def ^:private var-methods
+  "Methods only a var has, that change it."
+  #{".bindRoot" ".unbindRoot" ".alterRoot" ".swapRoot" ".commuteRoot" ".setDynamic" ".setMacro" ".setTag"})
+(def ^:private ns-methods
+  "Methods only a namespace has, that change it."
+  #{".unmap" ".removeAlias" ".addAlias" ".intern"})
+
+(defn- shown [node] (let [t (str/replace (n/string node) #"\s+" " ")] (if (> (count t) 60) (str (subs t 0 60) " …") t)))
+
+(defn- target-refusal
+  "Why a call that changes a var or a namespace is refused, by its target, or nil."
+  [s node {:keys [own] :as ctx}]
+  (let [nm (name s) nsp (namespace s)
+        [a1] (args-of node)
+        own-name (or own "your-scratch-namespace")
+        yours (str "your scratch namespace" (when own (str " (" own ")")))
+        outside (fn [what node]
+                  (str "`" s "` changes " what " `" (shown node) "`, outside " yours ": a definition of the "
+                       "application, or of the process itself. That is the developer's to change: edit the source file "
+                       "and let the project's loader load it, or tell the developer (a stale var is theirs to remove)."))
+        unsure (fn [node]
+                 (str "`" s "` changes `" (shown node) "`. formwork cannot tell from the code whether that is a var of "
+                      yours ", made by an earlier call, or one referred from clojure.core or the application, which are "
+                      "the developer's. Name your own var in full: #'" own-name "/name."))
+        unknown (fn [what]
+                  (str "`" s "`: formwork cannot tell from the code which " what " it changes. Changes are allowed in "
+                       yours " only. Name it as written: "
+                       (if (= what "namespace") (str "*ns* or '" own-name) (str "#'" own-name "/name, or #'name defined in the same call"))
+                       "."))
+        judge (fn [target what node]
+                (case target
+                  :own nil
+                  :other (outside what node)
+                  :unsure (unsure node)
+                  :unknown (unknown what)))]
+    (cond
+      (= "alter-var-root" nm)
+      (judge (if a1 (var-target a1 ctx) :unknown) "var" a1)
+      (and (#{"alter-meta!" "reset-meta!"} nm) (contains? core nsp) a1 (var-symbol a1))
+      (judge (var-target a1 ctx) "var" a1)
+      (var-methods nm)
+      (judge (if a1 (var-target a1 ctx) :unknown) "var" a1)
+      (or (= "intern" nm) (and (#{"ns-unmap" "ns-unalias"} nm) (contains? core nsp)) (ns-methods nm))
+      (judge (if a1 (ns-target a1 ctx) :unknown) "namespace" a1)
+      (and (= "with-redefs" nm) (contains? core nsp))
+      (if-not (and a1 (= :vector (n/tag a1)))
+        (unknown "var")
+        (some (fn [b] (let [v (some-> b unwrap-meta symbol-of)]
+                        (when (or (nil? v) (not= :own (symbol-target v ctx)))
+                          (str "`" s "` redefines `" (shown b) "` for every thread of the developer's process while its "
+                               "body runs. Only vars of " yours " may be redefined: defined in the same call, or named "
+                               "in full (" own-name "/name). Call the application's functions with arguments of your own instead."))))
+              (take-nth 2 (content a1))))
+      (and (= "with-redefs-fn" nm) (contains? core nsp))
+      (if-not (and a1 (= :map (n/tag a1)))
+        (unknown "var")
+        (some (fn [k] (judge (var-target k ctx) "var" k)) (take-nth 2 (content a1))))
+      (#{".setAccessible" ".trySetAccessible"} nm)
+      (str "`" s "` opens private fields or methods of the application's or Clojure's objects. Reading or changing them "
+           "goes around their interface. Use the public functions, or ask the developer."))))
+
 (defn refusal
   "Why `code` is refused before anything is sent, or nil. A textual check of the code as
    written, against obvious mistakes: an indirect call (eval, resolve, a wrapper function) is
-   not seen. `scratch?`: the code runs in the session's scratch namespace."
-  [code scratch?]
-  (let [tree (try (parser/parse-string-all code) (catch Exception _ nil))]
-    (when tree
-      (some (fn [[s node]]
-              (let [nm (name s) nsp (namespace s)]
-                (cond
-                  (or (and (#{"exit" "halt"} nm) (#{"System" "java.lang.System" "Runtime" "java.lang.Runtime"} nsp))
-                      (#{".exit" ".halt"} nm)
-                      (and (= "shutdown-agents" nm) (contains? core nsp)))
-                  (str "`" s "` would end or cripple the developer's process. formwork never ends it.")
-                  (or (and (#{"load" "load-file" "compile" "remove-ns"} nm) (contains? core nsp))
-                      (#{"refresh" "refresh-all" "set-refresh-dirs"} nm)
-                      (and (#{"require" "use"} nm) (contains? core nsp)
-                           (some #{:reload :reload-all} (keywords-in node))))
-                  (str "`" s "` loads or unloads code. The project's own loader loads changes: edit the file, "
-                       "and its load is reported to you. formwork never loads code into the developer's process.")
-                  (lifecycle-names nm)
-                  (str "`" s "` looks like starting, stopping or resetting the application. That is the developer's "
-                       "to do; ask them. (This check goes by the name only; if it is not that, evaluate the "
-                       "function's parts instead.)")
-                  (dependency-names nm)
-                  (str "`" s "` changes the process's dependencies or classpath. That is the developer's to do.")
-                  (and (#{"ns" "in-ns"} nm) (contains? core nsp))
-                  (str "`" s "` changes namespaces. Name a loaded namespace with the ns parameter instead.")
-                  (#{"alter-var-root" "intern"} nm)
-                  (str "`" s "` changes a definition of the application. Define things in your scratch namespace instead.")
-                  (and (not scratch?) (definition-names nm) (contains? core nsp))
-                  (str "`" s "` would change a namespace of the application. Evaluate it without the ns parameter: "
-                       "definitions belong in your scratch namespace, and can call the application's functions by their full names."))))
-            (calls tree)))))
+   not seen. `scratch?`: the code runs in the session's scratch namespace. `own`: that
+   namespace's name, when known: a var or namespace change is accepted there only."
+  ([code scratch?] (refusal code scratch? nil))
+  ([code scratch? own]
+   (let [tree (try (parser/parse-string-all code) (catch Exception _ nil))
+         cs (when tree (calls tree))
+         ctx {:scratch? scratch? :own own :defined (defined-names cs)}]
+     (when tree
+       (some (fn [[s node]]
+               (let [nm (name s) nsp (namespace s) tr (target-refusal s node ctx)]
+                 (cond
+                   (or (and (#{"exit" "halt"} nm) (#{"System" "java.lang.System" "Runtime" "java.lang.Runtime"} nsp))
+                       (#{".exit" ".halt"} nm)
+                       (and (= "shutdown-agents" nm) (contains? core nsp)))
+                   (str "`" s "` would end or cripple the developer's process. formwork never ends it.")
+                   (or (and (#{"load" "load-file" "compile" "remove-ns"} nm) (contains? core nsp))
+                       (and (= "remove" nm) (#{"clojure.lang.Namespace" "Namespace"} nsp))
+                       (#{"refresh" "refresh-all" "set-refresh-dirs"} nm)
+                       (and (#{"require" "use"} nm) (contains? core nsp)
+                            (some #{:reload :reload-all} (keywords-in node))))
+                   (str "`" s "` loads or unloads code. The project's own loader loads changes: edit the file, "
+                        "and its load is reported to you. formwork never loads code into the developer's process.")
+                   (lifecycle-names nm)
+                   (str "`" s "` looks like starting, stopping or resetting the application. That is the developer's "
+                        "to do; ask them. (This check goes by the name only; if it is not that, evaluate the "
+                        "function's parts instead.)")
+                   (dependency-names nm)
+                   (str "`" s "` changes the process's dependencies or classpath. That is the developer's to do.")
+                   (and (#{"ns" "in-ns"} nm) (contains? core nsp))
+                   (str "`" s "` changes namespaces. Name a loaded namespace with the ns parameter instead.")
+                   tr tr
+                   (and (not scratch?) (definition-names nm) (contains? core nsp))
+                   (str "`" s "` would change a namespace of the application. Evaluate it without the ns parameter: "
+                        "definitions belong in your scratch namespace, and can call the application's functions by their full names."))))
+             cs)))))
 
 ;; ------------------------------------------------------------------ files kept per process
 
@@ -439,7 +578,10 @@
                               (some->> (try (reader-problem code) (catch Exception _ nil))
                                        (hash-map :kind :syntax :message)))
                   forms (when-not problem (try (top-level-forms code) (catch Exception _ nil)))]
-              {:problem problem :forms forms :refused (when (seq forms) (refusal code scratch?))})
+              {:problem problem :forms forms
+               :refused (when (seq forms)
+                          (refusal code scratch? (when (and (string? (:session who)) (not (str/blank? (:session who))))
+                                                   (scratch-ns (:session who)))))})
             ;; formwork's readers recurse: code nested some 10,000 levels deep exhausts the stack
             (catch StackOverflowError _
               {:problem {:kind :syntax :message "the code is nested too deeply for formwork to read"}})))]

@@ -100,6 +100,58 @@
                              [";; (System/exit 0)\n(+ 1 2)" true]]]
       (is (nil? (attached/refusal code scratch?)) code))))
 
+(deftest var-and-namespace-changes-are-judged-by-their-target
+  ;; since 0.5.1: accepted in the session's own scratch namespace, refused elsewhere, and refused
+  ;; when the text does not show the target
+  (let [own "formwork.scratch.s12345678"
+        refused? (fn [code scratch? words]
+                   (let [r (attached/refusal code scratch? own)]
+                     (is (and r (str/includes? r words)) (str code " -> " r))))]
+    (testing "refused: another namespace's var or namespace"
+      (doseq [[code words] [["(ns-unmap 'app.core 'f)" "outside your scratch namespace"]
+                            ["(ns-unmap (find-ns 'app.core) 'f)" "outside"]
+                            ["(ns-unalias (the-ns 'app.core) 'str)" "outside"]
+                            ["(ns-unmap 'formwork.scratch.s99999999 'f)" "outside"]
+                            ["(intern 'app.core 'x 1)" "outside"]
+                            ["(clojure.lang.Var/intern (the-ns 'app.core) 'x 1)" "outside"]
+                            ["(alter-var-root #'app.core/f (constantly 1))" "definition of the application"]
+                            ["(alter-var-root (var clojure.core/*print-level*) (constantly nil))" "outside"]
+                            ["(alter-meta! #'app.core/f assoc :private true)" "outside"]
+                            ["(.bindRoot #'app.core/f 1)" "outside"]
+                            ["(.unmap (the-ns 'app.core) 'f)" "outside"]
+                            ["(with-redefs [app.core/g (constantly 1)] (app.core/f))" "every thread"]
+                            ["(with-redefs [slurp (fn [_] \"\")] (app.core/f))" "every thread"]
+                            ["(with-redefs-fn {#'app.core/g (constantly 1)} f)" "outside"]]]
+        (refused? code true words)))
+    (testing "refused: a target the text does not show"
+      (doseq [[code words] [["(ns-unmap some-ns 'f)" "cannot tell"]
+                            ["(alter-var-root v inc)" "cannot tell"]
+                            ["(alter-var-root #'helper inc)" (str "#'" own "/name")]
+                            ["(alter-var-root #'*print-length* (constantly nil))" "cannot tell"]
+                            ["(with-redefs-fn bindings f)" "cannot tell"]]]
+        (refused? code true words)))
+    (testing "refused in an application namespace (the ns parameter): *ns* is the application's"
+      (refused? "(ns-unmap *ns* 'helper)" false "outside")
+      (refused? "(intern *ns* 'x 1)" false "outside"))
+    (testing "refused: reflection into private members, and removing a namespace by interop"
+      (refused? "(.setAccessible fld true)" true "private fields")
+      (refused? "(clojure.lang.Namespace/remove 'app.core)" true "loads or unloads"))
+    (testing "accepted: the agent's own scratch namespace"
+      (doseq [code ["(def probe inc) (alter-var-root #'probe (constantly dec))"
+                    "(intern *ns* 'b1 1)"
+                    "(ns-unmap *ns* 'helper)"
+                    (str "(ns-unmap '" own " 'helper)")
+                    (str "(alter-var-root #'" own "/probe (constantly dec))")
+                    "(declare ^:dynamic *x*) (alter-var-root #'*x* (constantly 1))"
+                    "(defn helper [] 1) (with-redefs [helper (constantly 2)] (helper))"
+                    (str "(with-redefs-fn {#'" own "/g (constantly 1)} f)")
+                    "(alter-meta! some-atom assoc :seen true)"
+                    "(reset! some-atom 1)"]]
+        (is (nil? (attached/refusal code true own)) code)))
+    (testing "without a known session, only *ns* names the scratch namespace"
+      (is (nil? (attached/refusal "(ns-unmap *ns* 'helper)" true)))
+      (is (some? (attached/refusal (str "(ns-unmap '" own " 'helper)") true))))))
+
 (deftest forms-are-split-as-written
   (is (= ["(def a 1)" "(+ a 1)" ":k" "\"s\""] (attached/top-level-forms "(def a 1) ; c\n#_(ignored)\n(+ a 1) :k \"s\""))))
 
@@ -146,6 +198,23 @@
       (testing "a loaded namespace by name"
         (attached/run *root* "(f 1)" who {:ns "app.core"})
         (is (= "app.core" (get (last (filter #(= "eval" (get % "op")) @(:received srv))) "ns")))))))
+
+(deftest a-call-may-change-its-own-scratch-namespace-only
+  ;; the session's own scratch namespace, by its full name, is accepted and sent; another
+  ;; namespace's var is refused before anything is sent
+  (with-fake echo
+    (fn [srv]
+      (session! "agent-1" "claude-code")
+      (grant! (:port srv))
+      (let [own (attached/scratch-ns "agent-1")
+            r (attached/run *root* (str "(ns-unmap '" own " 'helper)") who {})]
+        (is (= :completed (:outcome r)) (:text r))
+        (is (str/includes? (:text r) (str "=> v:(ns-unmap '" own " 'helper)"))))
+      (let [sent (count @(:received srv))
+            r (attached/run *root* "(ns-unmap 'app.core 'f)" who {})]
+        (is (= :refused (:outcome r)))
+        (is (str/includes? (:text r) "outside your scratch namespace (formwork.scratch.s"))
+        (is (= sent (count @(:received srv))) "nothing was sent")))))
 
 (deftest admission
   (with-fake echo

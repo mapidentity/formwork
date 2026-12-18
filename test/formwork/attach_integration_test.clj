@@ -128,6 +128,16 @@
             (is (= [(pr-str [(attached/scratch-ns "agent-1")])]
                    (:values ((:eval dev) "(vec (sort (filter #(clojure.string/starts-with? % \"formwork\") (map str (all-ns)))))")))
                 "no formwork namespace besides the scratch one"))
+          (testing "var and namespace changes: refused on the developer's namespace, accepted on the agent's own (0.5.1)"
+            (let [r (attached/run *root* "(ns-unmap 'dev.state 'answer)" who {})]
+              (is (= :refused (:outcome r)) (:text r))
+              (is (= ["42"] (:values ((:eval dev) "dev.state/answer"))) "the developer's var is still there"))
+            (let [r (attached/run *root* "(def probe 1) (alter-var-root #'probe inc) (intern *ns* 'b1 2) [probe b1]" who {})]
+              (is (= :completed (:outcome r)) (:text r))
+              (is (str/includes? (:text r) "=> [2 2]")))
+            (let [r (attached/run *root* (str "(ns-unmap '" (attached/scratch-ns "agent-1") " 'b1) (resolve 'b1)") who {})]
+              (is (= :completed (:outcome r)) (:text r))
+              (is (str/includes? (:text r) "=> nil"))))
           (testing "a busy loop: interrupted or unconfirmed, the process left alone, the next call refused"
             (let [r (attached/run *root* "(loop [i 0] (recur (inc i)))" who {:timeout 1})]
               (is (#{:interrupted :unconfirmed} (:outcome r)) (:text r))

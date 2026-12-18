@@ -768,3 +768,80 @@ Not covered:
 - interactive harness sessions on macOS;
 - Windows, where attached evaluation is refused;
 - Qwen Code, which is refused by design.
+
+
+## 10. 0.5.1 (prepared for review, not released)
+
+0.5.1 changes attached evaluation's textual safeguards, and nothing else in behaviour.
+
+### What agent runs showed in 0.5.0 **[read]**
+
+Agent runs with a local model, outside this repository, showed these faults:
+- **An opening.** An `ns-unmap` of an application var, sent from the agent's scratch namespace,
+  was accepted. The check of definitions applied only when the `ns` parameter named an
+  application namespace. In two runs it followed a refusal of a form that held the same
+  `ns-unmap`.
+- **Two false positives.** `alter-var-root` and `intern` were refused on the agent's own scratch
+  definitions.
+- **Two forms that were not screened:**
+  - `with-redefs` of a `clojure.core` function;
+  - reflection with `.setAccessible` into a private field.
+
+### What changed **[tested]**
+
+A call that changes a var or a namespace is judged by its target, as the code's text shows it.
+- **The calls:**
+  - `alter-var-root`, and `alter-meta!` and `reset-meta!` of a var;
+  - `intern`, `ns-unmap` and `ns-unalias`;
+  - the methods of `clojure.lang.Var` and `Namespace` that do the same;
+  - the bindings of `with-redefs` and `with-redefs-fn`.
+- **Accepted:** the agent's own scratch namespace. That is `*ns*` (when the call runs there),
+  its full name, a var defined by the same code, or a var named in full.
+- **Refused:**
+  - another namespace, the developer's `user` and other agents' scratch namespaces included;
+  - `*ns*` when the `ns` parameter names an application namespace;
+  - a target the text does not show, such as a local, or an unqualified var that is not defined
+    by the same code.
+
+  Each refusal says why, and names the scratch namespace.
+
+**Also refused:**
+- `.setAccessible` and `.trySetAccessible`;
+- `clojure.lang.Namespace/remove`.
+
+**Tests:**
+- `attach_test`: 35 new cases of the check (56 in all), and one call through a scripted server.
+- `attach_integration_test`: against the three real servers (Babashka's, nREPL 1.5.1 with
+  cider-nrepl 0.58.0, and nREPL 1.8.0):
+  - an `ns-unmap` of the developer's var is refused, and the var is still there;
+  - `alter-var-root` and `intern` of the agent's own definitions complete;
+  - an `ns-unmap` in the scratch namespace, named in full, completes.
+
+**Cost of the check** [measured]: below 0.1 ms for a short form, and 4.7 ms for 13,090
+characters of code (200 definitions), against 3.4 ms in 0.5.0. Each is the median of 21 runs in
+Babashka, taken while other tests ran.
+
+**The tool's description** (MCP and Pi) now says that the application's data and state are the
+developer's: the agent changes them only as far as the task asks, by any route, and puts back
+what it changes. The README suggests a paragraph for a project's agent instructions. Neither is
+measured.
+
+### Release testing (0.5.1 candidate) **[tested]**
+
+On the candidate's commit, on Linux:
+- unit tests: 106 tests, 746 assertions;
+- end to end: 60 tests, 360 assertions, including the three real nREPL servers and the research
+  plan's four arms. A call of `(+ 1 2)` took 17 ms (Babashka's), 22 ms (1.8.0) and 153–159 ms
+  (1.5.1 with cider-nrepl), as in 0.5.0;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- the Pi extension's scenarios;
+- clj-kondo without warnings, and `claude plugin validate .`.
+
+**Not yet done.** These need the owner's authorization:
+- CI on Linux, macOS and Pi needs the branch pushed;
+- installs from GitHub need the tag.
+
+Real harness sessions with a model were not run. The integration with the harnesses is
+unchanged, and the owner asked that no experiment be launched. formwork-report is unchanged
+apart from its version string, so the coordinate stays `v0.5.0`.
