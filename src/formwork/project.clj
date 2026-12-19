@@ -326,18 +326,24 @@
    the analysis cache and returns the formwork.check/change result. `project-root` is where
    the session's snapshot is kept (the project, or a monorepo root); `rel` is relative to it and
    names the file in the notes. The file is checked as part of its own module: that module's
-   configuration, clj-kondo configuration and cache. The baseline for 'new' diagnostics is
-   `before` when given, else the snapshot text."
-  [project-root rel & [{:keys [before repair? lint?] :or {repair? true lint? true}}]]
+   configuration, clj-kondo configuration and cache. 'New' diagnostics and nesting notes are
+   those that neither the text before the change nor the file as the session found it had.
+   The text before: `:before` when the options have it (nil: a file the change created), else
+   the snapshot text (what formwork last saw)."
+  [project-root rel & [{:keys [before repair? lint?] :or {repair? true lint? true} :as opts}]]
   (let [f (fs/path project-root rel)
         new-text (slurp (str f))
-        old-text (or before (snapshot-text project-root rel))
+        ;; after a shell command the snapshot already holds the new text (formwork.project/
+        ;; changes!), so a file the command created must not be looked up there
+        old-text (if (contains? opts :before) before (snapshot-text project-root rel))
+        start (baseline project-root rel)
         root (str (fs/canonicalize project-root))
         module (or (discovery/module-root (str f)) root)
         mrel (if (= module root) rel (str/join "/" (map str (fs/relativize module (fs/canonicalize f)))))
         project (kondo-project module)
         cfg (:config (context module))
         r (check/change (merge {:path mrel :display-path rel :old-text old-text :new-text new-text :project project
+                                :baseline-text (when (string? start) start)
                                 :repair? repair?
                                 :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
                                 :report (config/value cfg :lint/report)}

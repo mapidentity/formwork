@@ -253,7 +253,7 @@ Common options: --project DIR (default: nearest project root above the current d
           abs (when loop? ((loop-fn 'canonical) file))
           agent-hash (when loop? ((loop-fn 'content-hash) abs))
           before (when-let [b (:before opts)] (if (= "-" b) (slurp *in*) (slurp b)))
-          r (project/check-file! root (rel root file) {:before before})
+          r (project/check-file! root (rel root file) (cond-> {} before (assoc :before before)))
           ;; the agent's text, then what formwork's repair made of it (the same when nothing);
           ;; nothing when the tool failed or left the file as it was: then the text on disk is
           ;; not the agent's, and a load of it is not the agent's to hear about

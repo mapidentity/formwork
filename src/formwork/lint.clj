@@ -130,6 +130,15 @@
   [f]
   [(:type f) (:message f)])
 
+(defn union-findings
+  "The findings of `a` and `b` as one `before` for new-findings: each finding as often as the
+   text with more of it has it (a multiset union on type+message)."
+  [a b]
+  (let [ga (group-by finding-key a)
+        gb (group-by finding-key b)]
+    (vec (mapcat (fn [k] (let [x (get ga k) y (get gb k)] (if (>= (count x) (count y)) x y)))
+                 (distinct (concat (map finding-key a) (map finding-key b)))))))
+
 (defn new-findings
   "Findings in `after` that were not already present in `before` (multiset difference on
    type+message, so moving code around does not re-report old findings)."

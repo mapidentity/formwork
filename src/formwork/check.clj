@@ -47,15 +47,26 @@
          (when (> (count (distinct (map :line changes))) 6)
            (str "\n(and " (- (count (distinct (map :line changes))) 6) " more lines)")))))
 
+(defn- earlier-texts
+  "The texts a finding or a nesting note must be absent from to count as new: `old-text` (what
+   formwork last saw) and `baseline-text` (the file when the session started), each once."
+  [{:keys [old-text baseline-text]}]
+  (distinct (filter string? [old-text baseline-text])))
+
 (defn diagnostics
-  "Step 3. Actionable clj-kondo findings in `new-text` that `old-text` (nil for a new file)
-   did not have."
-  [{:keys [project path old-text new-text] :as opts}]
+  "Step 3. Actionable clj-kondo findings in `new-text` that neither `old-text` (nil for a new
+   file) nor `baseline-text` (the session's start) had. The session's start is linted only
+   when there is something to report, so the common case costs one run more than no check."
+  [{:keys [project path old-text baseline-text new-text] :as opts}]
   (when (lintable? path)
-    (let [before (when (and old-text (nil? (repair/check old-text path)))
-                   (lint/lint-text old-text path project))
-          after (lint/lint-text new-text path project)]
-      (lint/actionable (lint/new-findings before after) (select-keys opts [:report])))))
+    (let [lint-of #(when (and % (nil? (repair/check % path))) (lint/lint-text % path project))
+          after (lint/lint-text new-text path project)
+          old (lint-of old-text)
+          report #(lint/actionable (lint/new-findings % after) (select-keys opts [:report]))
+          found (report old)]
+      (if-let [start (when (and (seq found) (string? baseline-text) (not= baseline-text old-text)) baseline-text)]
+        (report (lint/union-findings old (lint-of start)))
+        found))))
 
 (defn- formatter-layout?
   "Does the project's formatter lay the form around nesting note `m` out with the same
@@ -71,6 +82,9 @@
   "Checks a proposed change of `path` from `old-text` (nil = new file) to `new-text`.
 
    Options: :project  project root or {:root :cache-dir} for cross-namespace diagnostics
+            :baseline-text  the file when the session started (nil: created in the session):
+                      a diagnostic or nesting note it already had is not new either, so a file
+                      put back as the session found it reports nothing
             :repair?  attempt deterministic delimiter repair (default true)
             :lint?    report new diagnostics (default true)
             :report   which findings to report, by tier or level (formwork.lint; default
@@ -85,16 +99,17 @@
             :status    :ok | :repaired | :unreadable | :skipped
             :note      text for the agent, or nil when there is nothing to say
             :findings  new diagnostics}"
-  [{:keys [path display-path old-text new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
+  [{:keys [path display-path new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
   (if-not (clojure-file? path)
     {:text new-text :status :skipped}
     (let [{:keys [status text summary message changes why refusal]} (syntax new-text opts)
           final (if (= :repaired status) text new-text)
           findings (when (and lint? (not= :unreadable status))
                      (diagnostics (assoc opts :new-text final)))
-          ;; only report nesting/indentation disagreements the change introduced
+          ;; only report nesting/indentation disagreements the change introduced: not in the
+          ;; text formwork last saw, nor in the file as the session found it
           mismatches (when (and lint? nesting? (= :ok status))
-                       (let [before (set (map :key (when old-text (repair/indentation-mismatches old-text path))))]
+                       (let [before (set (mapcat #(map :key (repair/indentation-mismatches % path)) (earlier-texts opts)))]
                          (seq (remove #(or (before (:key %)) (formatter-layout? layout final path %))
                                       (repair/indentation-mismatches final path)))))
           broken (count (filter #(= :broken (:tier %)) findings))
@@ -105,7 +120,8 @@
                                     (when refusal (str "\n" refusal)))
                    nil)
                  (when mismatches
-                   (str "Check the nesting — the code reads, but indentation and delimiters disagree: "
+                   (str "Check the nesting in " (or display-path path)
+                        " — the code reads, but indentation and delimiters disagree: "
                         (str/join " Also: " (map :text (take 2 mismatches)))
                         (when (> (count mismatches) 2) (str " (and " (- (count mismatches) 2) " more places)"))))
                  (when (seq findings)

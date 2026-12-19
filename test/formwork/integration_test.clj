@@ -134,6 +134,25 @@
       (is (not (str/includes? out "Unresolved"))))
     (is (str/includes? (:out (fw dir ["doctor"] opts)) "Incremental diagnostics: disabled"))))
 
+(deftest commands-report-only-what-is-new-since-the-session-began
+  (let [odd "(ns demo.core)\n\n(defn add [a b unused]\n  (cond\n    (pos? a) b)\n    :else a)\n"
+        tidy "(ns demo.core)\n\n(defn add [a b unused]\n  (cond\n    (pos? a) b)\n  :else a)\n"
+        dir (project! "since-start" (assoc bb-project "src/demo/core.clj" odd))
+        f (str (fs/path dir "src/demo/core.clj"))]
+    (hook dir {:hook_event_name "SessionStart"})
+    (testing "a command reformats the file: nothing new"
+      (spit f tidy)
+      (is (= "" (:out (fw dir ["after-command"])))))
+    (testing "another puts it back as the session found it: nothing new either"
+      (spit f odd)
+      (is (= "" (:out (fw dir ["after-command"]))) "the misindentation and the unused binding were there at the start"))
+    (testing "what a command does introduce is reported, with the file it is in, in a file it created too"
+      (spit (str (fs/path dir "src/demo/other.clj")) "(ns demo.other)\n\n(defn h [y]\n  (let [z y]\n    z)\n    y)\n")
+      (spit (str (fs/path dir "src/demo/made.clj")) "(ns demo.made)\n\n(defn f []\n  (g))\n")
+      (let [out (:out (fw dir ["after-command"]))]
+        (is (str/includes? out "Check the nesting in src/demo/other.clj — "))
+        (is (str/includes? out "Unresolved symbol: g"))))))
+
 ;; ------------------------------------------------------------------ formatting
 
 (def messy "(defn   scale [xs   k]\n(map (fn [x]\n(* x k))   xs))\n")
