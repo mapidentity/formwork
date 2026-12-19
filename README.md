@@ -133,7 +133,9 @@ at the start of a session. Examples: no clj-kondo, or a `.formwork.edn` waiting 
 formwork adapts to the project; the project does not adapt to formwork:
 - **Linting**: clj-kondo with the project's `.clj-kondo/` configuration.
 - **Formatting**: the project's formatter (cljfmt or zprint) with its settings, falling back to
-  cljfmt's standard settings.
+  cljfmt's standard settings. It uses the version the project declares, or the formatter's
+  program on the `PATH`, before its own
+  ([which installation](docs/configuration.md#which-installation)).
 - **Tests**: the project's own test command (a `bb.edn` task, a `Makefile` target, a
   `deps.edn` alias, `lein test`, an npm script).
 - **Runtime**: Babashka, the Clojure CLI or Leiningen, as the project uses them.
@@ -294,7 +296,7 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 |---|---|
 | `formwork needs Babashka (bb)` | install Babashka; `FORMWORK_BB` points at a `bb` elsewhere |
 | doctor: `Executable: not installed` | no clj-kondo: `formwork setup`, put one on the `PATH`, or `FORMWORK_CLJ_KONDO=/path` |
-| doctor: formatter `Available: no` | `formwork setup` in the project |
+| doctor: formatter `Available: no` | `formwork setup` in the project; for a program, put it on the `PATH` or correct `:format {:executable …}` |
 | doctor: `Status: inactive` | no project file above this directory, and no projects below it in this repository: formwork checks only the Clojure files an agent edits here |
 | `formwork test`: needs the Clojure CLI and a JDK | a JVM project on a machine without Java: install them, or set a test command that works here |
 | the wrong test command | `{:test {:command [...]}}` in `.formwork.edn`; doctor shows where the current one comes from |

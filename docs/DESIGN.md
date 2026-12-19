@@ -1014,3 +1014,80 @@ projects, each the median of 5 warm runs:
 The first version read the session's start on every edit and was 20–40 ms slower on an edit.
 The final one compares with an earlier text only while a note is left to report, and is within
 the spread of `main`'s rounds.
+
+### Which installation formats **[tested]**
+
+The same report noted that formwork formatted with its own pinned zprint, while the project ran
+zprint at the version it chose. formwork formats only the forms an agent changed, and nesting
+notes use the formatter's layout. Both should match what the project's own formatting does, so
+the version that matters is the project's. formwork now resolves an *installation*
+(`format/installation`), the first of:
+1. a program named in configuration;
+2. a version the project declares;
+3. the formatter's program on the `PATH`;
+4. formwork's own library.
+
+The order follows how sure formwork can be that it is the project's version. A configured
+program is a statement. A declared version is in the project's files. A program on the `PATH`
+is the user's, and probably what they run. formwork's pin is a guess.
+
+**The programs [tested].** zprint 1.3.0's native program (zprintl) and cljfmt 0.16.6's, run as
+an unprivileged user:
+- **zprint:**
+  - It reads the form on stdin and writes it on stdout, with an options map as its argument.
+  - It starts in 13–26 ms.
+  - `-v` prints the version, on stderr.
+  - It evaluates lists in that map with sci: `{:width (+ 10 10)}` gave width 20. sci refused
+    `spit`, `System/getenv`, Java field access and `#=`.
+  - It reads `~/.zprintrc` as it does in a terminal, and with `:search-config?` it searches the
+    working directory upward.
+- **cljfmt:**
+  - `cljfmt fix -` reads stdin and writes stdout, with its notice on stderr.
+  - It starts in 5–20 ms, and `--version` prints the version.
+  - By default it ignores a `.cljfmt.clj` in the working directory, with a warning.
+  - But `--config path/.cljfmt.clj` evaluated `#=`, even without `--read-clj-config-files`: the
+    test created a file.
+
+So formwork:
+- runs a program in a private directory of its own (`formatter` under the state directory,
+  0700);
+- passes zprint the options as a map, and refuses a map that holds a list or a symbol;
+- passes cljfmt an `.edn` file as it is, and of a `.clj` file only its own copy of the data,
+  read with `#=` evaluation off and checked to read back the same way.
+
+One process runs per changed form, with a 10-second limit.
+
+**Declared versions [read] [judgment].** formwork reads `zprint/zprint`,
+`dev.weavejester/cljfmt` and `cljfmt/cljfmt` with a Maven version from:
+- `bb.edn`;
+- `deps.edn`: `:deps`, then each alias's `:extra-deps`, `:deps` and `:replace-deps`;
+- `project.clj`: `:dependencies`, then the profiles.
+
+The first is used, and doctor lists the rest. One version of a library can be loaded per
+process. A second module that declares another version is told so and not formatted.
+- **The risk:** loading the version in formwork's process from the hooks would give a
+  repository a new path. It could name a version that only its own `:mvn/repos` serves. After
+  `clojure -P`, formwork would load that jar, for a nesting note, with no one's consent. Before,
+  formwork chose the coordinate itself.
+- **The answer:** a declared version is loaded only after `formwork setup` has fetched or found
+  it and recorded its jar's SHA-256 (`set-up.edn` beside the program directory). A changed jar
+  needs setup again.
+
+**Compared with the real programs, as an unprivileged user [tested]:**
+- **zprint:** the program and the library (both 1.3.0) produced the same text in a project at
+  width 40. A logging wrapper showed one program call per form.
+- **cljfmt:** the 0.16.6 program and the 0.13.1 library produced the same text for a sample
+  with a custom indent rule. A `.cljfmt.clj` with a regular-expression key gave the same result
+  through formwork's copy. One holding `#=(spit …)` was refused: the program was not called,
+  and no file was written.
+- **Nesting notes:** the two zprint layouts of §7 and a real mistake gave the same notes through
+  the program as through the library, at widths 80 and 40. At 40, the first layout is a note in
+  both, because it is not zprint's layout at that width.
+- **Declared version:** a project declaring zprint 1.2.9, which was already in `~/.m2`, was not
+  available until `formwork setup`. Setup recorded the jar's SHA-256, and the project then
+  formatted with 1.2.9, although a zprint 1.3.0 program was on the `PATH`.
+
+Tests: `installation_test` (the order, declared versions, stand-in programs for both
+formatters, the setup record) and `formatter-installations` end to end (`PATH`,
+`:executable false`, the environment variable, trust, a declared version never fetched by
+itself). The stand-ins are shell scripts, so CI needs neither program.

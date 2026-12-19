@@ -85,11 +85,11 @@
   (let [f (state/file project-root "discovery.edn")
         fp (discovery/fingerprint project-root)
         cached (state/read-edn f)]
-    (if (and cached (= fp (:fingerprint cached)))
+    (if (and cached (= fp (:fingerprint cached)) (= discovery/inventory-version (:version cached)))
       (:inventory cached)
       (let [inv (discovery/inventory project-root)]
         (when (and (seq (:markers inv)) (state/ensure-dir! project-root))
-          (state/write-edn! f {:fingerprint fp :inventory inv}))
+          (state/write-edn! f {:fingerprint fp :version discovery/inventory-version :inventory inv}))
         inv))))
 
 (defn context
@@ -308,17 +308,38 @@
     (when (= :written r) (remember! project-root rel))
     r))
 
+(defn formatter-installation
+  "Which installation of the formatter formats the module at `module-root`
+   (formwork.format/installation): `cfg`'s formatter (or `formatter`) and program setting, the
+   versions the module declares, the PATH."
+  [module-root cfg & [formatter]]
+  (let [formatter (or formatter (config/value cfg :format/formatter))
+        {:keys [value source file]} (get cfg :format/executable)]
+    (fmt/installation formatter
+                      {:configured (when (sequential? value)
+                                     {:command value
+                                      :source (case source
+                                                :formwork (str (fs/file-name file))
+                                                :user "your formwork configuration"
+                                                :invocation "FORMWORK_FORMAT_EXECUTABLE"
+                                                (name source))})
+                       :programs? (not (false? value))
+                       :declared (get-in (inventory module-root) [:formatter-libraries formatter])
+                       ;; a path in .formwork.edn is the file's own; any other, the module's
+                       :root (if (and (= :formwork source) file) (str (fs/parent file)) module-root)})))
+
 (defn nesting-opts
   "How nesting notes are judged in a project (options of formwork.check/change): `:layout`, the
-   project formatter's layout of a text, loaded only when a note would be shown; `:nesting?`
-   false in a zprint project whose zprint library is not installed, because zprint's own
-   layouts (a binding value on the next line, an argument after a list head) contradict the
-   indentation rule the notes rest on, and formwork could not tell them from mistakes."
+   project formatter's layout of a text (formwork.format/layout-fn of the module's
+   installation), loaded only when a note would be shown; `:nesting?` false in a zprint project
+   whose zprint installation is not there, because zprint's own layouts (a binding value on the
+   next line, an argument after a list head) contradict the indentation rule the notes rest on,
+   and formwork could not tell them from mistakes."
   [project-root cfg]
-  (let [formatter (config/value cfg :format/formatter)
-        engine (delay (fmt/layout-fn formatter {:root project-root
-                                                 :formatter-config (get-in (inventory project-root) [:formatters formatter :config])}))]
-    {:nesting? (not (and (= :zprint formatter) (not (fmt/installed? :zprint))))
+  (let [inst (formatter-installation project-root cfg)
+        engine (delay (fmt/layout-fn inst {:root project-root
+                                            :formatter-config (get-in (inventory project-root) [:formatters (:formatter inst) :config])}))]
+    {:nesting? (not (and (= :zprint (:formatter inst)) (not (fmt/installed? inst))))
      :layout (fn [text] (when-let [f @engine] (f text)))}))
 
 (defn check-file!

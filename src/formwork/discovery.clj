@@ -204,7 +204,59 @@
                 :when (seq evidence)]
             [fmt {:config config :command command :evidence (vec evidence)}]))))
 
+(def formatter-libraries
+  "The formatters' library names, as projects declare them (an unqualified name in project.clj
+   is group and artifact both)."
+  {:zprint #{'zprint/zprint}
+   :cljfmt #{'dev.weavejester/cljfmt 'cljfmt/cljfmt}})
+
+(defn- declared-libraries
+  "The formatter library versions the project declares, per formatter, in this order: bb.edn
+   :deps, deps.edn :deps, deps.edn aliases (by name), project.clj :dependencies, project.clj
+   profiles (by name). Maven versions only. One entry per version, the first place it is
+   declared: {:zprint [{:deps {zprint/zprint {:mvn/version \"1.3.0\"}} :version \"1.3.0\"
+   :source \"deps.edn alias :fmt\"}]}."
+  [{:keys [deps bb lein]}]
+  (let [qualified #(if (namespace %) % (symbol (name %) (name %)))
+        mvn (fn [m source]
+              (when (map? m)
+                (for [[lib coord] m
+                      :when (and (symbol? lib) (map? coord) (string? (:mvn/version coord)))]
+                  {:lib (qualified lib) :version (:mvn/version coord) :source source})))
+        lein-deps (fn [v source]
+                    (when (sequential? v)
+                      (for [d v :when (and (vector? d) (symbol? (first d)) (string? (second d)))]
+                        {:lib (qualified (first d)) :version (second d) :source source})))
+        sorted (fn [m] (when (map? m) (sort-by (comp str key) m)))
+        found (concat
+               (when (map? bb) (mvn (:deps bb) "bb.edn :deps"))
+               (when (map? deps) (mvn (:deps deps) "deps.edn :deps"))
+               (when (map? deps)
+                 (for [[alias a] (sorted (:aliases deps)) :when (map? a)
+                       k [:extra-deps :deps :replace-deps]
+                       d (mvn (get a k) (str "deps.edn alias " alias))]
+                   d))
+               (when (map? lein) (lein-deps (:dependencies lein) "project.clj :dependencies"))
+               (when (map? lein)
+                 (for [[profile m] (sorted (:profiles lein)) :when (map? m)
+                       d (lein-deps (:dependencies m) (str "project.clj profile " profile))]
+                   d)))]
+    (into {}
+          (for [[fmt libs] formatter-libraries
+                :let [ds (filter #(libs (:lib %)) found)]
+                :when (seq ds)]
+            [fmt (second (reduce (fn [[seen out] {:keys [lib version source]}]
+                                   (if (seen version)
+                                     [seen out]
+                                     [(conj seen version) (conj out {:deps {lib {:mvn/version version}} :version version :source source})]))
+                                 [#{} []] ds))]))))
+
 ;; ------------------------------------------------------------------ inventory
+
+(def inventory-version
+  "Changes when the inventory gains or changes keys, so that cached inventories of an older
+   formwork are made again (formwork.project/inventory)."
+  2)
 
 (defn fingerprint-files
   "Every file the inventory of `root` is read from (whether it exists or not)."
@@ -237,6 +289,7 @@
     (assoc with-tasks
            :kondo (kondo root)
            :formatters (formatters with-tasks)
+           :formatter-libraries (declared-libraries base)
            :formwork-config (some #(let [c (read-edn (fs/path % ".formwork.edn"))]
                                      (when c {:file (str (fs/path % ".formwork.edn")) :config c}))
                                   (upward root))

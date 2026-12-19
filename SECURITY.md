@@ -16,14 +16,14 @@ public issue.
 |---|---|---|---|
 | delimiter repair, nesting note | on | no: formwork's own reader and lexer | — |
 | diagnostics | on | clj-kondo runs the project's `.clj-kondo` hooks, in clj-kondo's interpreter: no file, process or environment access (checked with clj-kondo 2026.12.07) | the same as any editor with clj-kondo or clojure-lsp |
-| formatting (`formwork format`, `:format {:auto …}`) | off | no: cljfmt and zprint run inside formwork; their configuration is read as data (`.cljfmt.clj` with `#=` evaluation off; zprint refuses functions given as data) | you, or the project's `.formwork.edn` (formatting only rewrites layout, and checks that it did) |
+| formatting (`formwork format`, `:format {:auto …}`) and the formatter's layout for nesting notes | off (nesting notes: on) | no, unless you allow it: the installation is formwork's own cljfmt or zprint library, a version the project declares (loaded inside formwork only after your `formwork setup`, see below), or the formatter's program (on your `PATH`, or named with `:format {:executable …}`), run in a private directory. The configuration is read as data: `.cljfmt.clj` with `#=` evaluation off and passed to a program only as formwork's copy; zprint options with a list or symbol are refused, as the program's command line would evaluate them | you, or the project's `.formwork.edn` (formatting only rewrites layout, and checks that it did); a program named there: **you**, with `formwork trust` |
 | `formwork format --project-command` | on request | **yes**: the project's own formatting command | you, each time |
 | automatic verification (`:verify {:auto …}`) | off | **yes**: the project's test command, from hooks, without a prompt from the harness | **you**: an option, `FORMWORK_VERIFY`, your user configuration, or `formwork trust` for the project's `.formwork.edn` (that file's content; a change needs trusting again) |
 | `formwork verify`, `formwork test`, `clj_test` | on request | **yes**: the project's test command or test runner | the caller: you, or the agent through a tool the harness lets it use |
 | `formwork eval`, `clj_eval` (REPL) | off | **yes**: any code, in a long-lived project process | opt-in tool (`:tools`); then the agent |
 | `formwork snapshot --deps`, REPL start | on request | **yes** for Leiningen (`project.clj` is a program) and for dependency resolution (`clojure -Spath`, `bb`), which may download | the caller |
 | `formwork guard on` | on request | no; adds one dependency to your `~/.clojure/deps.edn` (its guard files live in `~/.local/share/formwork`), so your own JVM test runs get the deadline and short reports; `formwork guard off` removes it | you |
-| `formwork setup` | on request | no; downloads clj-kondo (Babashka's pod registry, GitHub) and the formatter library (Clojars, Maven Central) | you |
+| `formwork setup` | on request | no; downloads clj-kondo (Babashka's pod registry, GitHub) and the formatter library (Clojars, Maven Central). For a version the project declares, it records the jar it loaded, and formwork loads that version only while the same jar is there | you |
 | reading the project's load reports and pointers (the live loop; experimental, since 0.4.0) | on, but inert until a process of the project reports through `formwork-report` | no: formwork reads files the project's process wrote and runs nothing there | you, by adding `formwork-report` to your development alias; off with `FORMWORK_LOOP=off` |
 
 Discovering a project's commands (bb tasks, `deps.edn` aliases, `Makefile` targets,
@@ -133,5 +133,11 @@ formwork itself sends nothing anywhere; the only network access is `formwork set
 formwork has no dependencies of its own beyond Babashka: everything else it uses is built into
 Babashka. `formwork setup` fetches pinned versions (clj-kondo 2026.12.07 through Babashka's pod
 registry, over HTTPS; cljfmt 0.13.1 or zprint 1.3.0 from Clojars, with the repositories'
-checksums). The Pi extension uses only Node's standard library and what Pi itself provides. The
+checksums). A formatter version the project declares is the project's choice: `formwork setup`
+fetches it the same way when it is missing. If it is already in your local Maven repository,
+that copy is used, and the project's own dependency resolution (with its own repositories) may
+have put it there. formwork loads it only after you run `formwork setup` in a project that
+declares it, and only while the jar is the one setup recorded (SHA-256). A formatter program on
+your `PATH` is yours: a tool such as direnv that adds a project's directory to the `PATH` makes
+it the project's. The Pi extension uses only Node's standard library and what Pi itself provides. The
 repository and its whole history were scanned for credentials before release 0.2.0.

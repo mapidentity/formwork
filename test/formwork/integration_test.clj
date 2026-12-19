@@ -7,7 +7,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
-            [formwork.support :refer [*dirs* bb-project env fw hook launcher project! settings with-temp-root]]))
+            [formwork.support :as support :refer [*dirs* bb-project env fw hook launcher project! settings with-temp-root]]))
 
 (use-fixtures :each with-temp-root)
 
@@ -238,6 +238,61 @@
     (is (= 1 exit))
     (is (str/includes? out "switched off"))
     (is (str/includes? (:out (fw dir ["after-edit" "src/a.clj"] opts)) "") "everything else still works")))
+
+(deftest formatter-installations
+  (let [bin (str (fs/path (:root *dirs*) "fmt-bin"))
+        _ (support/formatter-stand-in! bin "zprint" {:version-flag "-v" :version-line "zprint-9.9.1" :version-err? true :indent 3})
+        on-path {:path-prefix bin}
+        a #(slurp (str (fs/path % "src/a.clj")))
+        by-program "(defn   scale [xs   k]\n   (map (fn [x]\n   (* x k))   xs))"]
+    (testing "the formatter's program on the PATH formats, with the project's options, and doctor names it"
+      (let [dir (formatted-project "inst-path" {".zprintrc" "{:width 30}\n"})
+            doctor (:out (fw dir ["doctor"] on-path))
+            {:keys [out]} (fw dir ["format"] on-path)]
+        (is (str/includes? doctor (str "Installation: the zprint on the PATH: " bin "/zprint (version 9.9.1)")))
+        (is (str/includes? out "With zprint (.zprintrc), the zprint program on the PATH:"))
+        (is (str/includes? out "src/a.clj: formatted 1 form (lines 5–7)"))
+        (is (str/includes? (a dir) by-program))
+        (is (= "{:width 30}\n" (slurp (str (fs/path bin "zprint.args")))))))
+    (testing ":format {:executable false} and FORMWORK_FORMAT_EXECUTABLE=none: formwork's own library"
+      (let [dir (formatted-project "inst-off" {".zprintrc" "{:width 30}\n" ".formwork.edn" "{:format {:executable false}}\n"})]
+        (is (str/includes? (:out (fw dir ["doctor"] on-path)) "Installation: zprint/zprint 1.3.0, formwork's own")))
+      (let [dir (formatted-project "inst-env" {".zprintrc" "{:width 30}\n"})
+            opts (assoc on-path :extra {"FORMWORK_FORMAT_EXECUTABLE" "none"})]
+        (is (str/includes? (:out (fw dir ["doctor"] opts)) "Installation: zprint/zprint 1.3.0, formwork's own"))
+        (fw dir ["format"] opts)
+        (is (str/includes? (a dir) "(defn scale\n") "zprint's own layout, not the stand-in's")))
+    (testing "a program named in .formwork.edn runs only once the file is trusted"
+      (let [own (str (fs/path (:root *dirs*) "own-bin"))
+            _ (support/formatter-stand-in! own "zprint" {:version-flag "-v" :version-line "zprint-0.0.7" :version-err? true :indent 5})
+            dir (formatted-project "inst-configured" {".zprintrc" "{}\n"
+                                                      ".formwork.edn" "{:format {:executable [\"tools/zprint\"]}}\n"})
+            _ (fs/create-dirs (fs/path dir "tools"))
+            _ (fs/copy (fs/path own "zprint") (fs/path dir "tools/zprint"))
+            doctor (:out (fw dir ["doctor"] on-path))]
+        (is (str/includes? doctor "Program [\"tools/zprint\"] in .formwork.edn: ignored until you trust that file"))
+        (is (str/includes? doctor "Installation: the zprint on the PATH") "until then, the next installation")
+        (is (= {:value nil :source "default"} (:format/executable (settings dir on-path))) "not applied")
+        (let [other (project! "inst-notice" {"bb.edn" "{}\n" ".formwork.edn" "{:format {:executable [\"tools/zprint\"]}}\n"})
+              start (hook other {:hook_event_name "SessionStart"} on-path)]
+          (is (str/includes? (str (get-in start [:json :systemMessage])) "names a formatter program")))
+        (is (str/includes? (:out (fw dir ["trust"])) "  format/executable = [\"tools/zprint\"] (formwork)"))
+        (let [doctor (:out (fw dir ["doctor"] on-path))]
+          (is (str/includes? doctor (str "Installation: `tools/zprint` (.formwork.edn): " dir "/tools/zprint (version 0.0.7)")))
+          (is (not (str/includes? doctor "ignored until you trust"))))
+        (fw dir ["format"] on-path)
+        (is (str/includes? (a dir) "(defn   scale [xs   k]\n     (map") "the configured program, not the one on the PATH")))
+    (testing "a version the project declares comes before a program on the PATH, and is never fetched by itself"
+      (let [dir (formatted-project "inst-declared" {".zprintrc" "{}\n"
+                                                    "deps.edn" "{:aliases {:fmt {:extra-deps {zprint/zprint {:mvn/version \"0.0.1-test\"}}}}}\n"})
+            doctor (:out (fw dir ["doctor"] on-path))
+            {:keys [exit out]} (fw dir ["format"] on-path)]
+        (is (str/includes? doctor "Installation: zprint/zprint 0.0.1-test, declared in deps.edn alias :fmt, as a library in formwork"))
+        (is (str/includes? doctor "The zprint library the project declares (deps.edn alias :fmt) is not installed: run `formwork setup`"))
+        (is (= 1 exit))
+        (is (str/includes? out "zprint/zprint 0.0.1-test, from Clojars"))
+        (is (str/includes? (a dir) messy) "nothing formatted")
+        (is (not (fs/exists? (fs/path (System/getProperty "user.home") ".m2" "repository" "zprint" "zprint" "0.0.1-test"))))))))
 
 ;; ------------------------------------------------------------------ verification
 

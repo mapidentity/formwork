@@ -622,12 +622,14 @@ Common options: --project DIR (default: nearest project root above the current d
              file (assoc :file file))])))
 
 (defn- formatter-status
-  "{:formatter :available? :why :config :command :source} for a context."
-  [{:keys [inventory config]}]
+  "{:formatter :installation :available? :why :config :command :source} for a context."
+  [{:keys [root inventory config]}]
   (let [formatter (config/value config :format/formatter)
         found (get-in inventory [:formatters formatter])
-        avail (when (#{:cljfmt :zprint} formatter) (fmt/available? formatter))]
+        inst (project/formatter-installation root config)
+        avail (when (#{:cljfmt :zprint} formatter) (fmt/available? inst))]
     {:formatter formatter
+     :installation inst
      :available? (boolean (:ok avail))
      :why (:error avail)
      :config (:config found)
@@ -720,8 +722,18 @@ Common options: --project DIR (default: nearest project root above the current d
           (str "Formatter: " (name (:formatter f)))
           (str "  Config: " (or (rel (:config f)) (when (seq (:evidence f)) (str/join ", " (:evidence f))) "none (standard settings)"))]
          (when (:command f) [(str "  Command: " (str/join " " (:command f)) " (whole project, on request)")])
-         [(str "  Source: " (src :format/formatter))
-          (str "  Available: " (if (:available? f) "yes" (str "no — " (:why f))))
+         [(str "  Source: " (src :format/formatter))]
+         (let [inst (:installation f)]
+           (when (#{:executable :library} (:kind inst))
+             (concat
+              [(str "  Installation: " (fmt/describe-installation inst)
+                    (when (and (= :executable (:kind inst)) (:path inst))
+                      (str " (" (or (some->> (fmt/program-version inst) (str "version ")) "version unknown") ")")))]
+              (for [{:keys [deps source]} (:also inst)]
+                (str "  Also declared: " (str/join " " (map (fn [[l {v :mvn/version}]] (str l " " v)) deps)) " (" source ")")))))
+         (when-let [{:keys [value file]} (get-in config [:format/executable :untrusted])]
+           [(str "  Program " (pr-str value) " in " (rel file) ": ignored until you trust that file (`formwork trust`)")])
+         [(str "  Available: " (if (:available? f) "yes" (str "no — " (:why f))))
           ""
           "Verification:"
           (str "  Command: " (if (:command test-plan)
@@ -770,7 +782,7 @@ Common options: --project DIR (default: nearest project root above the current d
          [""
           (str "Status: " (let [todo (cond-> []
                                        (and lint? (not kondo-found)) (conj "clj-kondo")
-                                       (and (#{:cljfmt :zprint} (:formatter f)) (not (:available? f))) (conj (name (:formatter f))))]
+                                       (and (= :library (:kind (:installation f))) (not (:available? f))) (conj (name (:formatter f))))]
                             (if (seq todo)
                               (str "ready; run `formwork setup` to add " (str/join " and " todo))
                               "ready")))])]
@@ -815,7 +827,7 @@ Common options: --project DIR (default: nearest project root above the current d
                         (when-let [out (not-empty (str/trim (:out r)))]
                           (str ":\n" (str/join "\n" (take-last 20 (str/split-lines out))))))}))
         {:status :error :text "The project declares no formatting command (bb.edn task, Makefile target or package.json script)."})
-      (let [avail (fmt/available? formatter)
+      (let [avail (fmt/available? (project/formatter-installation root (:config ctx)))
             targets (if (seq files)
                       (map #(rel root (fs/absolutize %)) files)
                       (for [{:keys [path]} (project/changes-since-baseline root)] path))
@@ -832,9 +844,15 @@ Common options: --project DIR (default: nearest project root above the current d
                       :let [text (slurp (str f))
                             module (project/root f)
                             base (project/baseline root path)
-                            r (if (repair/check text path)
-                                {:unreadable true}
+                            ;; the module's own installation (a version it declares)
+                            inst (project/formatter-installation module (:config ctx) formatter)
+                            missing (:error (fmt/available? inst))
+                            r (cond
+                                (repair/check text path) {:unreadable true}
+                                missing {:not-written missing}
+                                :else
                                 (fmt/format-text text {:formatter formatter
+                                                       :installation inst
                                                        :root module
                                                        :formatter-config (get-in (project/inventory module) [:formatters formatter :config])
                                                        :baseline (if (or (:all opts) (= ::project/none base)) nil base)}))]]
@@ -866,7 +884,14 @@ Common options: --project DIR (default: nearest project root above the current d
                                                           " — " why)))))))]
             {:status :ok
              :text (if (seq lines)
-                     (str "With " (fmt/describe-formatter formatter {:formatter-config (get-in (:inventory ctx) [:formatters formatter :config])}) ":\n"
+                     (str "With " (fmt/describe-formatter formatter {:formatter-config (get-in (:inventory ctx) [:formatters formatter :config])})
+                          (let [{:keys [kind origin command source deps]} (project/formatter-installation root (:config ctx))]
+                            (case [kind origin]
+                              [:executable :path] (str ", the " (first command) " program on the PATH")
+                              [:executable :configured] (str ", `" (str/join " " command) "` (" source ")")
+                              [:library :declared] (str ", " (str/join " " (map (fn [[l {v :mvn/version}]] (str l " " v)) deps)) " (" source ")")
+                              nil))
+                          ":\n"
                           (str/join "\n" lines))
                      "Already formatted: nothing changed.")}))))))
 
@@ -884,15 +909,23 @@ Common options: --project DIR (default: nearest project root above the current d
                              [:error (str "clj-kondo could not be fetched through Babashka's pod registry. Install it from "
                                           "https://github.com/clj-kondo/clj-kondo, or set FORMWORK_CLJ_KONDO to its path.")]))
         root (project-root opts)
-        formatter (if (seq (:markers (project/inventory root)))
-                    (config/value (:config (project/context root opts)) :format/formatter)
-                    (:format/formatter config/defaults))
+        cfg (if (seq (:markers (project/inventory root)))
+              (:config (project/context root opts))
+              {:format/formatter {:value (:format/formatter config/defaults) :source :default}})
+        inst (project/formatter-installation root cfg)
+        what (fn [] (str " (" (fmt/describe-installation inst) ")"))
         fmt-line (cond
-                   (= :none formatter) [:ok "formatter: switched off"]
-                   (fmt/installed? formatter) [:ok (str (name formatter) ": installed")]
-                   :else (let [r (fmt/install! formatter)]
+                   (= :none (:kind inst)) [:ok "formatter: switched off"]
+                   (= :executable (:kind inst)) (if (:path inst)
+                                                  [:ok (str (name (:formatter inst)) ": nothing to fetch" (what))]
+                                                  [:error (:missing inst)])
+                   (fmt/installed? inst) [:ok (str (name (:formatter inst)) ": installed" (what))]
+                   :else (let [there? (fmt/in-local-repository? inst)
+                               r (fmt/install! inst)]
                            (if (= :ok r)
-                             [:ok (str (name formatter) ": fetched from Clojars")]
+                             [:ok (str (name (:formatter inst))
+                                       (if there? ": set up, from your local Maven repository" ": fetched from Clojars")
+                                       (what))]
                              [:error r])))
         lines [kondo-line fmt-line]]
     {:status (if (some #(= :error (first %)) lines) :error :ok)
@@ -913,7 +946,7 @@ Common options: --project DIR (default: nearest project root above the current d
 
 (defn trust-cmd
   "Lets the project's .formwork.edn switch on what runs project code automatically (automatic
-   verification), for the file as it is now; `--remove` withdraws that."
+   verification, a formatter program), for the file as it is now; `--remove` withdraws that."
   [_ opts]
   (let [root (project-root opts)
         file (get-in (project/inventory root) [:formwork-config :file])]
@@ -931,7 +964,8 @@ Common options: --project DIR (default: nearest project root above the current d
                       "Its settings may now run the project's own commands automatically:
 "
                       (str/join "\n" (for [k (sort config/needs-trust)
-                                           :let [v (get-in (project/context root opts) [:config k])]]
+                                           :let [v (get-in (project/context root opts) [:config k])]
+                                           :when (some? (:value v))]
                                        (str "  " (namespace k) "/" (name k) " = " (pr-str (:value v)) " (" (name (:source v)) ")"))))}))))
 
 (defn repl-stop [_ opts]
@@ -992,12 +1026,18 @@ Common options: --project DIR (default: nearest project root above the current d
                    [[[:untrusted (str file) (files/sha1 (slurp (str file)))]
                      (str "formwork: " (rel root file) " asks to run the project's tests automatically ("
                           (pr-str {:verify {:auto value}}) "); that needs your consent: `formwork trust`. Until then it is ignored.")]])
-                 (let [formatter (config/value config :format/formatter)]
-                   (when (and (not= :off (config/value config :format/auto)) (#{:cljfmt :zprint} formatter)
-                              (not (fmt/installed? formatter)))
-                     [[[:formatter-missing formatter]
-                       (str "formwork: automatic formatting is on, but the " (name formatter)
-                            " library is not installed: `formwork setup` fetches it.")]])))
+                 (when-let [{:keys [value file]} (get-in config [:format/executable :untrusted])]
+                   [[[:untrusted-format (str file) (files/sha1 (slurp (str file)))]
+                     (str "formwork: " (rel root file) " names a formatter program (" (pr-str {:format {:executable value}})
+                          "); that needs your consent: `formwork trust`. Until then it is ignored.")]])
+                 (let [inst (project/formatter-installation root config)]
+                   (when (and (not= :off (config/value config :format/auto)) (#{:executable :library} (:kind inst))
+                              (not (fmt/installed? inst)))
+                     [[[:formatter-missing (:formatter inst)]
+                       (str "formwork: automatic formatting is on, but "
+                            (if (= :executable (:kind inst))
+                              (:missing inst)
+                              (str "the " (name (:formatter inst)) " library is not installed: `formwork setup` fetches it.")))]])))
         fresh (remove (comp told first) notices)]
     (when (seq fresh)
       (state/write-edn! told-file (into (set told) (map first fresh))))

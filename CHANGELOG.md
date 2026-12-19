@@ -6,6 +6,37 @@ configuration keys and behaviour, and says so here under **Breaking**.
 
 ## Unreleased
 
+### Added
+
+- **The project's own formatter version.** formwork formats a changed form, and judges a nesting
+  note, with the first of these that applies **[tested]**:
+  1. a program you name with `:format {:executable [...]}` or `FORMWORK_FORMAT_EXECUTABLE`;
+  2. a version of cljfmt or zprint the project declares in `bb.edn`, `deps.edn` or
+     `project.clj`, loaded as a library;
+  3. the formatter's program on the `PATH` (`zprint`, `cljfmt`);
+  4. formwork's own library, as before.
+
+  Until now formwork always used its own pinned version, and a project at another version could
+  see forms laid out differently from its own formatting. `doctor` shows the installation, with
+  a program's version. See [which installation](docs/configuration.md#which-installation).
+  - A program runs in a private directory and gets the project's settings only as data.
+    formwork refuses zprint options that hold code, and never passes cljfmt a `.clj`
+    configuration file (cljfmt would evaluate `#=` in it), only its own copy of the data.
+  - A program named in a repository's `.formwork.edn` needs `formwork trust`, like automatic
+    verification.
+  - A declared version is loaded only after `formwork setup` in that project. Setup records
+    its jar, because the project's own dependency resolution can put any jar under that version
+    in `~/.m2`.
+
+### Changed for existing users
+
+- **A zprint or cljfmt program on your `PATH` now formats**, in place of formwork's library, in
+  projects that declare no version. `:format {:executable false}` or
+  `FORMWORK_FORMAT_EXECUTABLE=none` keeps the library.
+- **A project that declares its formatter's version** formats with it after `formwork setup`.
+  Until then, `doctor` shows the formatter as not available, `formwork format` stops with the
+  same message, and a zprint project gets no nesting notes.
+
 ### Fixed
 
 - **"New" now means new since the session began**, after a shell command as after an edit. A
