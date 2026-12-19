@@ -969,3 +969,48 @@ Not covered:
 - harness sessions with a model, in either harness;
 - macOS and Windows installs (macOS ran in CI only);
 - formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
+
+## 12. After 0.5.2
+
+### New since the session began **[tested]**
+
+A report from a project outside this repository showed two faults after shell commands:
+- a file restored to the session's starting text, by `git checkout` say, was reported with
+  the nesting note it had all along, and a clj-kondo finding it had all along counted as new;
+- the nesting note did not say which file it meant, after a command that changed several.
+
+The cause: "new" was judged against the text formwork saw last. After a command, the snapshot
+already held the new text. Nothing compared it with the session's start, which formwork keeps
+for formatting (`baseline.edn`).
+
+What changed:
+- `project/check-file!` takes the text before a command from the caller, and the session's
+  starting text from the baseline. A file the command created has no text before it.
+- `check/change` drops a nesting note that either earlier text had: the one formwork saw last,
+  and the session's start.
+- clj-kondo findings are compared with both texts at once (`lint/union-findings`). A finding
+  counts as new only if the file now has it more often than either earlier text had. The
+  session's start is linted only when something new is left after the first comparison.
+- The note reads "Check the nesting in `path` — …".
+
+Tests: `check_test` (a restored file reports nothing, a new mismatch is still reported, a
+finding restored from the start is not new, a second unused binding is) and an end-to-end
+command sequence in `integration_test`.
+
+**Cost [measured].** `test/perf/overhead.clj`, as an unprivileged user on Linux, alternating
+`main` and the branch, two rounds each. Milliseconds for the small, medium and large generated
+projects, each the median of 5 warm runs:
+- **an edit, valid code:**
+  - with the first version: `main` 172/158/187 and 173/163/185, the branch 191/201/223 and
+    199/183/207;
+  - with the final one: `main` 182/187/192 and 181/198/189, the branch 152/170/194 and
+    168/170/192.
+- **a shell command, one file changed:**
+  - with the first version: `main` 178/187/248 and 170/182/243, the branch 186/192/246 and
+    174/189/250;
+  - with the final one: `main` 190/197/232 and 181/180/236, the branch 151/192/248 and
+    204/173/237.
+
+The first version read the session's start on every edit and was 20–40 ms slower on an edit.
+The final one compares with an earlier text only while a note is left to report, and is within
+the spread of `main`'s rounds.

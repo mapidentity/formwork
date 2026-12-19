@@ -4,6 +4,18 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## Unreleased
+
+### Fixed
+
+- **"New" now means new since the session began**, after a shell command as after an edit. A
+  file put back as the session found it, by `git checkout` or `git stash` for instance, reported
+  its old nesting notes and clj-kondo findings as new, because formwork compared it only with
+  the text it saw last. Now a note or finding the file already had when the session began is not
+  reported either. A file a command creates is checked against nothing. **[tested]**
+- **A nesting note names its file**: "Check the nesting in src/app/core.clj — …". After a command
+  that changed several files, the note did not say which one it meant. **[tested]**
+
 ## 0.5.2 — 2026-12-19
 
 A maintenance release: zprint 1.3.0.
