@@ -932,3 +932,40 @@ repository; a second download was identical byte for byte.
 - clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346).
 
 zprint 1.3.0 loaded in 135–136 ms in Babashka (five runs), so §7's "about 130 ms" still holds.
+
+### Release testing (0.5.2) **[tested]**
+
+Released on 2026-12-19: tag `v0.5.2` (tag object 215f493) names 8c553b7, the merge of
+`release-0.5.2` into `main`, whose tree is the release branch's. CI passed on Linux, macOS and
+the Pi job, with the counts above (end to end 362 assertions, the reporting library twice):
+- the release branch, 04e2c62: run 50530055383;
+- `main` after the merge, 8c553b7: run 50530720116.
+
+From GitHub, each as an unprivileged user, on Linux:
+- **Pi 1.9.1:**
+  - an unpinned install at 0.5.1 moved from d0ad2ba to 8c553b7 with `pi update --extensions`;
+  - pinned `@v0.5.1`, it stayed at df39ac7 under `pi update --extensions`, and `pi install
+    …@v0.5.2` replaced its entry (one package, at 8c553b7, 0.5.2);
+  - with no model configured, `pi --mode rpc` in a new zprint project: `/formwork version` gave
+    `formwork 0.5.2`; `/formwork` showed zprint as not available and named 1.3.0;
+    `/formwork setup` fetched it from Clojars; `/formwork` then showed it as available.
+- **Claude Code 2.1.346:**
+  - a 0.5.1 plugin from an unpinned marketplace moved to 0.5.2 with `claude plugin marketplace
+    update formwork` and `claude plugin update formwork@formwork`;
+  - a pinned `#v0.5.1` install stayed at 0.5.1 under both updates;
+  - adding the marketplace at another tag while it was there was refused, as documented;
+    removing it, adding it at `#v0.5.2` and installing gave 0.5.2;
+  - the installed copy's `bin/formwork doctor` reported 0.5.2 from the plugin cache.
+- **The command line:** a clone at `v0.5.1` updated with `git pull` on `main` (d0ad2ba to
+  8c553b7), then pinned with `git checkout v0.5.2`; `formwork` on the `PATH` was that
+  installation.
+
+In every case the doctor reported the defaults as in 0.5.0: "Agent tools: none" (attached
+evaluation off), and the live loop enabled at 2000 ms with Stop blocking. `config.clj` and
+`loop.clj` are unchanged since `v0.5.0`; between `v0.5.1` and `v0.5.2` the code differs only in
+the zprint pin and the version strings. The earlier tags are unchanged.
+
+Not covered:
+- harness sessions with a model, in either harness;
+- macOS and Windows installs (macOS ran in CI only);
+- formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
