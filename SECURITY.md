@@ -132,6 +132,6 @@ formwork itself sends nothing anywhere; the only network access is `formwork set
 
 formwork has no dependencies of its own beyond Babashka: everything else it uses is built into
 Babashka. `formwork setup` fetches pinned versions (clj-kondo 2026.12.07 through Babashka's pod
-registry, over HTTPS; cljfmt 0.13.1 or zprint 1.2.9 from Clojars, with the repositories'
+registry, over HTTPS; cljfmt 0.13.1 or zprint 1.3.0 from Clojars, with the repositories'
 checksums). The Pi extension uses only Node's standard library and what Pi itself provides. The
 repository and its whole history were scanned for credentials before release 0.2.0.

@@ -26,7 +26,7 @@
 
 (def libraries
   {:cljfmt '{dev.weavejester/cljfmt {:mvn/version "0.13.1"}}
-   :zprint '{zprint/zprint {:mvn/version "1.2.9"}}})
+   :zprint '{zprint/zprint {:mvn/version "1.3.0"}}})
 
 (def ^:private loaded (atom {}))
 
