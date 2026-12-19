@@ -4,7 +4,9 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## Unreleased
+## 0.5.2 — 2026-12-19
+
+A maintenance release: zprint 1.3.0.
 
 ### Changed
 
@@ -18,6 +20,17 @@ configuration keys and behaviour, and says so here under **Breaking**.
     with the same message **[tested]**; nesting notes are not given there either **[read]**.
   - As before, formwork formats with its own pinned zprint: a project that runs zprint itself
     at another version (1.2.9, say) may see a few forms laid out differently. **[judgment]**
+
+### Changed for existing users
+
+- Projects that format with zprint run `formwork setup` once more (above).
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+Those of [0.5.1](docs/releases/v0.5.1.md#known-limitations) still apply: attached evaluation's
+safeguards are textual checks, not a sandbox, and the application's state is not guarded.
 
 ## 0.5.1 — 2026-12-18
 
