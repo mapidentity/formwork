@@ -109,9 +109,15 @@
           ;; only report nesting/indentation disagreements the change introduced: not in the
           ;; text formwork last saw, nor in the file as the session found it
           mismatches (when (and lint? nesting? (= :ok status))
-                       (let [before (set (mapcat #(map :key (repair/indentation-mismatches % path)) (earlier-texts opts)))]
-                         (seq (remove #(or (before (:key %)) (formatter-layout? layout final path %))
-                                      (repair/indentation-mismatches final path)))))
+                       ;; each earlier text is looked at only while something is left to report
+                       ;; (the session's start is a whole file, read again on every edit)
+                       (let [not-in (fn [found text]
+                                      (if (empty? found)
+                                        (reduced found)
+                                        (let [ks (set (map :key (repair/indentation-mismatches text path)))]
+                                          (remove #(ks (:key %)) found))))]
+                         (seq (remove #(formatter-layout? layout final path %)
+                                      (reduce not-in (repair/indentation-mismatches final path) (earlier-texts opts))))))
           broken (count (filter #(= :broken (:tier %)) findings))
           parts [(case status
                    :repaired (repair-note text summary changes)
