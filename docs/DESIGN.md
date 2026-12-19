@@ -891,3 +891,44 @@ Not covered:
 - macOS and Windows installs (macOS ran in CI only);
 - formwork-report from GitHub with empty caches: its code is the same as 0.5.0's, which was
   tested so at the 0.5.0 release.
+
+## 11. 0.5.2
+
+0.5.2 moves formwork's pinned zprint from 1.2.9 to 1.3.0, and changes nothing else in behaviour.
+
+### Why **[read]**
+
+1.3.0 is zprint's latest release. Its changelog lists:
+- fixes for styles that could delete code (issue #347) or corrupt it (#348);
+- a fix for `:style :sort-require`, which never ended when `:require` was not first (#346);
+- two changes of layout: tagged literals, and `:wrap-multi?` off by default for lists.
+
+formwork keeps a formatted form only when its tokens and comments are unchanged
+(`format.clj`), so deleted or corrupted code would have been refused, not written. zprint runs
+inside formwork's process, so a formatting run that never ends would have held formwork up.
+Whether either case reached a formwork user is not known.
+
+### Changed for existing users **[tested]**
+
+The library counts as installed only at the pinned version. In a zprint project set up by
+0.5.1, which had only zprint 1.2.9 in the local Maven repository:
+- `formwork doctor` showed "Available: no — The zprint library is not installed: run `formwork
+  setup` to fetch it (zprint/zprint 1.3.0, from Clojars).";
+- `formwork format` stopped with the same message;
+- after `formwork setup`, the project formatted with 1.3.0.
+
+Nesting notes are not given in a zprint project without the library (`project.clj`) **[read]**.
+
+### Testing before release **[tested]**
+
+On Linux, as unprivileged users. zprint 1.3.0 was fetched from Clojars into an empty Maven
+repository; a second download was identical byte for byte.
+- unit tests: 106 tests, 746 assertions;
+- end to end: 60 tests, 362 assertions, including the zprint project at the project's width;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- none skipped;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346).
+
+zprint 1.3.0 loaded in 135–136 ms in Babashka (five runs), so §7's "about 130 ms" still holds.

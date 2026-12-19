@@ -4,6 +4,34 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.5.2 — 2026-12-19
+
+A maintenance release: zprint 1.3.0.
+
+### Changed
+
+- **zprint 1.3.0** (was 1.2.9), in projects that format with zprint. zprint's changelog for
+  1.3.0 lists fixes for styles that could delete or corrupt code, and two changes of layout:
+  tagged literals, and a multi-line list, vector or set that no longer joins a line already
+  holding elements (`:wrap-multi?` is now off by default). **[read]** formwork's suites pass
+  unchanged with it, and zprint still loads in about 130 ms in Babashka. **[tested]**
+  - **Upgrade:** run `formwork setup` again in a zprint project. Until then, `formwork doctor`
+    shows the formatter as not available and names zprint 1.3.0, and `formwork format` stops
+    with the same message **[tested]**; nesting notes are not given there either **[read]**.
+  - As before, formwork formats with its own pinned zprint: a project that runs zprint itself
+    at another version (1.2.9, say) may see a few forms laid out differently. **[judgment]**
+
+### Changed for existing users
+
+- Projects that format with zprint run `formwork setup` once more (above).
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+Those of [0.5.1](docs/releases/v0.5.1.md#known-limitations) still apply: attached evaluation's
+safeguards are textual checks, not a sandbox, and the application's state is not guarded.
+
 ## 0.5.1 — 2026-12-18
 
 A maintenance release of attached evaluation's safeguards.
