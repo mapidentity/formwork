@@ -182,6 +182,12 @@ project's settings reach it only as data formwork read:
 
 Nesting notes use the same installation to tell the formatter's layouts from mistakes.
 
+In a monorepo, each module's files are formatted with the module's installation: a version a
+module declares applies to its files, and `formwork setup` is run in that module. One version
+of a library can be loaded per formwork process, so a `formwork format` run over modules that
+declare different versions formats with the first file's version and says why it left the
+other files. A file formatted with another installation than the first file's names it.
+
 ## Verification
 
 - **Which command.** The first that exists:

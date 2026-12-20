@@ -808,8 +808,20 @@ Common options: --project DIR (default: nearest project root above the current d
      :text (str/join "\n" (for [[k {:keys [value source file]}] (effective ctx)]
                              (str k " = " (pr-str value) "   (" source (when file (str ": " file)) ")")))}))
 
+(defn- installation-note
+  "How `formwork format` names an installation after the formatter; nil for formwork's own
+   library."
+  [{:keys [kind origin command source deps]}]
+  (case [kind origin]
+    [:executable :path] (str "the " (first command) " program on the PATH")
+    [:executable :configured] (str "`" (str/join " " command) "` (" source ")")
+    [:library :declared] (str (str/join " " (map (fn [[l {v :mvn/version}]] (str l " " v)) deps)) " (" source ")")
+    nil))
+
 (defn format-cmd
-  "Formats changed top-level forms with the project's formatter (formwork.format)."
+  "Formats changed top-level forms with the project's formatter (formwork.format). Each file
+   is formatted by its module's installation; the first file's module decides whether
+   formatting can start, so a monorepo root's own installation is never loaded for nothing."
   [files opts]
   (let [root (project-root opts)
         ctx (project/context root opts)
@@ -827,25 +839,32 @@ Common options: --project DIR (default: nearest project root above the current d
                         (when-let [out (not-empty (str/trim (:out r)))]
                           (str ":\n" (str/join "\n" (take-last 20 (str/split-lines out))))))}))
         {:status :error :text "The project declares no formatting command (bb.edn task, Makefile target or package.json script)."})
-      (let [avail (fmt/available? (project/formatter-installation root (:config ctx)))
-            targets (if (seq files)
+      (let [targets (if (seq files)
                       (map #(rel root (fs/absolutize %)) files)
                       (for [{:keys [path]} (project/changes-since-baseline root)] path))
-            outside (first (keep #(outside-boundary opts %) files))]
+            outside (first (keep #(outside-boundary opts %) files))
+            formattable? (fn [path]
+                           (let [f (fs/path root path)]
+                             (and (fs/exists? f) (check/clojure-file? path) (not= "edn" (fs/extension f)))))
+            ;; each module's own installation (a version it declares); loading one library
+            ;; version rules out another in this process, so only modules being formatted count
+            installation-of (memoize (fn [module] (project/formatter-installation module (:config ctx) formatter)))
+            first-inst (delay (installation-of (str (or (some->> (first (filter formattable? targets)) (fs/path root) project/root)
+                                                        root))))
+            avail (delay (fmt/available? @first-inst))]
         (cond
           outside {:status :error :text outside}
-          (:error avail) {:status :error :text (:error avail)}
+          (:error @avail) {:status :error :text (:error @avail)}
           (empty? targets) {:status :ok :text "Nothing to format: no Clojure file changed in this session."}
           :else
           (let [results
                 (for [path targets
                       :let [f (fs/path root path)]
-                      :when (and (fs/exists? f) (check/clojure-file? path) (not= "edn" (fs/extension f)))
+                      :when (formattable? path)
                       :let [text (slurp (str f))
                             module (project/root f)
                             base (project/baseline root path)
-                            ;; the module's own installation (a version it declares)
-                            inst (project/formatter-installation module (:config ctx) formatter)
+                            inst (installation-of (str module))
                             missing (:error (fmt/available? inst))
                             r (cond
                                 (repair/check text path) {:unreadable true}
@@ -858,23 +877,26 @@ Common options: --project DIR (default: nearest project root above the current d
                                                        :baseline (if (or (:all opts) (= ::project/none base)) nil base)}))]]
                   (if (and (:text r) (not= text (:text r)))
                     (let [w (project/write-source! root path text (:text r))]
-                      (cond-> (assoc r :path path)
+                      (cond-> (assoc r :path path :inst inst)
                         (not= :written w) (assoc :formatted [] :skipped [] :not-written (if (= :changed w) "the file changed while formwork formatted it" (:error w)))))
-                    (assoc r :path path)))
+                    (assoc r :path path :inst inst)))
                 results (doall results)
                 _ (when (loop-on? opts)
                     (doseq [{:keys [path formatted not-written]} results
                             :when (and (seq formatted) (not not-written))
                             :let [abs ((loop-fn 'canonical) (fs/path root path))]]
                       ((loop-fn 'record!) (loop-root opts) (:session opts) abs [{:hash ((loop-fn 'content-hash) abs) :by :formwork}])))
-                lines (for [{:keys [path formatted skipped unreadable not-written]} results
+                lines (for [{:keys [path formatted skipped unreadable not-written inst]} results
                             :when (or unreadable not-written (seq formatted) (seq skipped))]
                         (str path ": "
                              (cond unreadable "does not read as Clojure; not formatted (fix the delimiters first)"
                                    not-written (str "not formatted: " not-written)
                                    (seq formatted) (str "formatted " (count formatted) " form" (when (> (count formatted) 1) "s")
                                                         " (lines " (str/join ", " (map #(if (= (:line %) (:end-line %)) (str (:line %)) (str (:line %) "–" (:end-line %))) formatted))
-                                                        ")")
+                                                        ")"
+                                                        ;; another module, another installation
+                                                        (when (not= inst @first-inst)
+                                                          (str " with " (or (installation-note inst) "formwork's own library"))))
                                    :else "nothing to change")
                              (when (seq skipped)
                                ;; one entry per reason: an invalid formatter configuration fails every form alike
@@ -885,12 +907,7 @@ Common options: --project DIR (default: nearest project root above the current d
             {:status :ok
              :text (if (seq lines)
                      (str "With " (fmt/describe-formatter formatter {:formatter-config (get-in (:inventory ctx) [:formatters formatter :config])})
-                          (let [{:keys [kind origin command source deps]} (project/formatter-installation root (:config ctx))]
-                            (case [kind origin]
-                              [:executable :path] (str ", the " (first command) " program on the PATH")
-                              [:executable :configured] (str ", `" (str/join " " command) "` (" source ")")
-                              [:library :declared] (str ", " (str/join " " (map (fn [[l {v :mvn/version}]] (str l " " v)) deps)) " (" source ")")
-                              nil))
+                          (some->> (installation-note @first-inst) (str ", "))
                           ":\n"
                           (str/join "\n" lines))
                      "Already formatted: nothing changed.")}))))))

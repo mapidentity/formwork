@@ -5,6 +5,7 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [formwork.cli :as cli]
             [formwork.discovery :as discovery]
             [formwork.format :as fmt]
             [formwork.state]
@@ -183,3 +184,33 @@
           (is (not (fmt/installed? inst))))
         (testing "formwork's own version needs no record"
           (is (fmt/installed? (fmt/default-installation :zprint))))))))
+
+(deftest each-module-formats-with-its-own-installation
+  ;; One version of a library per process: `formwork format` at a monorepo root must not load
+  ;; the root's own installation before a module's declared one.
+  (let [root (temp-dir)
+        state (temp-dir)
+        _ (fs/create-dirs (fs/path root ".git"))
+        _ (write! root ".formwork.edn" "{:format {:executable false}}\n")
+        _ (write! root "a/deps.edn" "{:paths [\"src\"] :aliases {:fmt {:extra-deps {dev.weavejester/cljfmt {:mvn/version \"0.0.3-test\"}}}}}\n")
+        a (write! root "a/src/a/core.clj" "(ns a.core)\n")
+        _ (write! root "b/deps.edn" "{:paths [\"src\"]}\n")
+        b (write! root "b/src/b/core.clj" "(ns b.core)\n")
+        declared [:declared '{dev.weavejester/cljfmt {:mvn/version "0.0.3-test"}}]
+        asked (atom [])]
+    (with-redefs-fn {#'formwork.state/base-dir (constantly state)
+                     #'fmt/available? (fn [inst] (swap! asked conj ((juxt :origin :deps) inst)) {:ok true})
+                     #'fmt/format-text (fn [text _] {:text (str text ";\n") :formatted [{:line 1 :end-line 1}] :skipped []})}
+      (fn []
+        (testing "a module's file: only that module's installation is asked for"
+          (let [{:keys [status text]} (cli/format-cmd [a] {:project root})]
+            (is (= :ok status))
+            (is (= #{declared} (set @asked)))
+            (is (str/ends-with? text ", dev.weavejester/cljfmt 0.0.3-test (deps.edn alias :fmt):\na/src/a/core.clj: formatted 1 form (lines 1)"))
+            (is (not (str/includes? text " with ")))))
+        (testing "two modules: the second one's line names its installation"
+          (reset! asked [])
+          (let [{:keys [text]} (cli/format-cmd [a b] {:project root})]
+            (is (= declared (first @asked)))
+            (is (str/includes? text "a/src/a/core.clj: formatted 1 form (lines 1)\n"))
+            (is (str/includes? text "b/src/b/core.clj: formatted 1 form (lines 1) with formwork's own library"))))))))

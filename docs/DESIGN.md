@@ -1064,7 +1064,12 @@ One process runs per changed form, with a 10-second limit.
 - `project.clj`: `:dependencies`, then the profiles.
 
 The first is used, and doctor lists the rest. One version of a library can be loaded per
-process. A second module that declares another version is told so and not formatted.
+process. A second module that declares another version is told so and not formatted. The hooks
+check one file at a time, with its module's installation. `formwork format` first asks for
+the installation of the first file's module, not the root's: the first version asked for
+the root's, so at a monorepo root that declares nothing formwork's own version was loaded
+first, and a module declaring another version was refused (found while writing the release
+notes; `each-module-formats-with-its-own-installation`).
 - **The risk:** loading the version in formwork's process from the hooks would give a
   repository a new path. It could name a version that only its own `:mvn/repos` serves. After
   `clojure -P`, formwork would load that jar, for a nesting note, with no one's consent. Before,
