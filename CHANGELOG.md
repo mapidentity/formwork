@@ -4,7 +4,10 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
-## Unreleased
+## 0.6.0 — 2026-12-20
+
+formwork formats with the project's own formatter installation, and "new" means new since the
+session began.
 
 ### Added
 
@@ -28,15 +31,6 @@ configuration keys and behaviour, and says so here under **Breaking**.
     its jar, because the project's own dependency resolution can put any jar under that version
     in `~/.m2`.
 
-### Changed for existing users
-
-- **A zprint or cljfmt program on your `PATH` now formats**, in place of formwork's library, in
-  projects that declare no version. `:format {:executable false}` or
-  `FORMWORK_FORMAT_EXECUTABLE=none` keeps the library.
-- **A project that declares its formatter's version** formats with it after `formwork setup`.
-  Until then, `doctor` shows the formatter as not available, `formwork format` stops with the
-  same message, and a zprint project gets no nesting notes.
-
 ### Fixed
 
 - **"New" now means new since the session began**, after a shell command as after an edit. A
@@ -46,6 +40,28 @@ configuration keys and behaviour, and says so here under **Breaking**.
   reported either. A file a command creates is checked against nothing. **[tested]**
 - **A nesting note names its file**: "Check the nesting in src/app/core.clj — …". After a command
   that changed several files, the note did not say which one it meant. **[tested]**
+
+### Changed for existing users
+
+- **A zprint or cljfmt program on your `PATH` now formats**, in place of formwork's library, in
+  projects that declare no version. `:format {:executable false}` or
+  `FORMWORK_FORMAT_EXECUTABLE=none` keeps the library.
+- **A project that declares its formatter's version** formats with it after `formwork setup`.
+  Until then, `doctor` shows the formatter as not available, `formwork format` stops with the
+  same message, and a zprint project gets no nesting notes.
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+- Only a Maven version counts as declared (`:mvn/version`). A formatter declared as a git or
+  local dependency is not recognized, and the next installation in the order is used.
+- One version of a formatter library can be loaded per formwork process. A run that formats two
+  modules declaring different versions formats the first and says why it skipped the second.
+- The real zprint and cljfmt programs were tried on Linux only. CI runs the same tests on macOS
+  with stand-in scripts.
+- Those of [0.5.1](docs/releases/v0.5.1.md#known-limitations) still apply to attached
+  evaluation, which stays experimental and off by default.
 
 ## 0.5.2 — 2026-12-19
 

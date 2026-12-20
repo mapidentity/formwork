@@ -970,7 +970,11 @@ Not covered:
 - macOS and Windows installs (macOS ran in CI only);
 - formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
 
-## 12. After 0.5.2
+## 12. 0.6.0
+
+0.6.0 answers two points of a second report from a production code base: "new" notes and
+findings are judged against the session's start, and formwork formats with the project's own
+formatter installation.
 
 ### New since the session began **[tested]**
 
@@ -1096,3 +1100,38 @@ Tests: `installation_test` (the order, declared versions, stand-in programs for 
 formatters, the setup record) and `formatter-installations` end to end (`PATH`,
 `:executable false`, the environment variable, trust, a declared version never fetched by
 itself). The stand-ins are shell scripts, so CI needs neither program.
+
+**`formwork format` at a monorepo root [tested].** A git repository with a root `.formwork.edn`
+choosing zprint (programs off), module `a` declaring zprint 1.2.9 (set up in `a`), and module
+`b` declaring nothing, as an unprivileged user:
+- `formwork format a/src/a/core.clj` from the root: the first version refused the file
+  ("zprint/zprint 1.3.0 is already loaded in this process, so zprint/zprint 1.2.9 cannot be
+  loaded beside it."); 0.6.0 formats it with 1.2.9 and names it in the "With …" line.
+- Both files in one run: `a`'s is formatted with 1.2.9, and `b`'s line says why it was left.
+- `b`'s file alone: formatted with formwork's own 1.3.0.
+
+**Cost [measured].** Resolving the installation reads no more than the hooks read already,
+but formwork has more code to load: its namespaces load in 43.5 ms in Babashka, against 39 ms
+for 0.5.2 (five runs each). On identical projects, as an unprivileged user on Linux:
+- one-file project, the edit hook, 40 runs alternating, twice: 0.5.2 142 and 145 ms, 0.6.0 150
+  and 151 ms (medians);
+- `overhead.clj`'s small project, 30 runs alternating: 0.5.2 185 ms, with only "new since the
+  session began" 182 ms, 0.6.0 181 ms;
+- `overhead.clj` itself, built from the same sources for both, two rounds: its edit rows for
+  0.6.0 ranged from 7 ms below to 32 ms above 0.5.2's, and one version's cells differed by up
+  to 21 ms between its two rounds. The alternating runs above do not show the 32 ms, so it is
+  the noise of medians of 5, not the change.
+
+`overhead.clj` builds its projects from the checkout's own sources, so two versions compared
+with it as it is time different projects; the comparison in §12's first part did that too.
+
+### Testing before release **[tested]**
+
+On Linux, as unprivileged users, on the release tree:
+- unit tests: 114 tests, 812 assertions;
+- end to end: 62 tests, 390 assertions;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- none skipped;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346).

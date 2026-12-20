@@ -22,7 +22,7 @@
   "The formwork release this library is part of. The library has no version of its own: a
    project depends on it through formwork's release tag (report/README.md). Reports carry it as
    :producer :version; compatibility is the protocol version, :v, in every line."
-  "0.5.2")
+  "0.6.0")
 
 ;; ------------------------------------------------------------------ limits (loop protocol §3, §6)
 
