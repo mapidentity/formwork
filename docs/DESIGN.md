@@ -1135,3 +1135,48 @@ On Linux, as unprivileged users, on the release tree:
 - none skipped;
 - the Pi extension's scenarios, with Pi 1.9.1;
 - clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346).
+
+### Release testing (0.6.0) **[tested]**
+
+Released on 2026-12-20: tag `v0.6.0` (tag object ee90f7c) names e7a6fcc, the merge of
+`release-0.6.0` into `main`, whose tree is the release branch's.
+- **CI on the release branch failed first, on macOS only** (run 50598880654): one end-to-end
+  assertion compared the doctor's program path with the path the test gave, and on macOS the
+  temporary directory is reached through a link (`/var/folders` is `/private/var/folders`). The
+  doctor showed the real path, which is right. 99e6ded compares with the canonical path.
+- CI then passed on Linux, macOS and the Pi job: unit 114 tests, 812 assertions; end to end
+  62/390; the reporting library 16/84 twice, with its dependency checks:
+  - the release branch, 99e6ded: run 50599391209;
+  - `main` after the merge, e7a6fcc: run 50599974726.
+
+From GitHub, each as an unprivileged user with a 0.5.2 install, on Linux:
+- **Pi 1.9.1:**
+  - an unpinned project install (`pi install -l`) moved from d2c39ae to e7a6fcc with `pi
+    update --extensions --approve`; without `--approve`, Pi leaves project packages out and
+    reported "already up to date";
+  - a user install pinned `@v0.5.2` stayed at 8c553b7 under `pi update --extensions`, and `pi
+    install …@v0.6.0` replaced its entry (e7a6fcc, 0.6.0);
+  - with no model configured, `pi --mode rpc` in a new zprint project: `/formwork version` gave
+    `formwork 0.6.0`; `/formwork` named "the zprint on the PATH: /usr/local/bin/zprint (version
+    1.3.0)" as the installation;
+  - in a project declaring zprint 1.2.9: `/formwork` showed it as not available; `/formwork
+    setup` fetched it from Clojars; `/formwork` then showed it available, with 1.2.9.
+- **Claude Code 2.1.346:**
+  - a 0.5.2 plugin from an unpinned marketplace moved to 0.6.0 with `claude plugin marketplace
+    update formwork` and `claude plugin update formwork@formwork`;
+  - a pinned `#v0.5.2` install stayed at 0.5.2 under both updates;
+  - adding the marketplace at another tag while it was there was refused, as documented;
+    removing it, adding it at `#v0.6.0` and installing gave 0.6.0;
+  - the installed copy's `bin/formwork doctor` reported 0.6.0 from the plugin cache.
+- **The command line:** a clone on `main` at 0.5.2 updated with `git pull` (d2c39ae to
+  e7a6fcc), then pinned with `git checkout v0.6.0`; `formwork` on the `PATH` was that
+  installation.
+
+In every case the doctor reported the defaults as in 0.5.0: "Agent tools: none" (attached
+evaluation off), and the live loop enabled at 2000 ms with Stop blocking. The earlier tags are
+unchanged. formwork-report changed only its version string, so its coordinate stays `v0.5.0`.
+
+Not covered:
+- harness sessions with a model, in either harness;
+- macOS and Windows installs (macOS ran in CI only), and real formatter programs on macOS;
+- formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
