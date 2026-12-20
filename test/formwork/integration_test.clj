@@ -278,7 +278,9 @@
           (is (str/includes? (str (get-in start [:json :systemMessage])) "names a formatter program")))
         (is (str/includes? (:out (fw dir ["trust"])) "  format/executable = [\"tools/zprint\"] (formwork)"))
         (let [doctor (:out (fw dir ["doctor"] on-path))]
-          (is (str/includes? doctor (str "Installation: `tools/zprint` (.formwork.edn): " dir "/tools/zprint (version 0.0.7)")))
+          ;; the program's real path: on macOS the temporary directory is reached through a link
+          (is (str/includes? doctor (str "Installation: `tools/zprint` (.formwork.edn): " (fs/canonicalize dir)
+                                         "/tools/zprint (version 0.0.7)")))
           (is (not (str/includes? doctor "ignored until you trust"))))
         (fw dir ["format"] on-path)
         (is (str/includes? (a dir) "(defn   scale [xs   k]\n     (map") "the configured program, not the one on the PATH")))
