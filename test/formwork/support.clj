@@ -37,6 +37,27 @@
           "TERM" "dumb"}
          extra))
 
+(defn formatter-stand-in!
+  "A formatter program in `dir`, named `name`: `version-flag` prints `version-line` (on stderr
+   with `version-err?`, as zprint does); otherwise
+   it writes its arguments, its working directory and any --config file next to itself, and
+   indents every line after the first by `indent` (layout only), or fails with `fail`."
+  [dir name {:keys [version-flag version-line version-err? indent fail]}]
+  (let [f (fs/path dir name)]
+    (fs/create-dirs dir)
+    (spit (str f)
+          (str "#!/bin/sh\n"
+               "here=$(dirname \"$0\")\n"
+               "if [ \"$1\" = \"" version-flag "\" ]; then echo '" version-line "'" (when version-err? " >&2") "; exit 0; fi\n"
+               "pwd > \"$here/" name ".pwd\"\n"
+               "printf '%s\\n' \"$@\" > \"$here/" name ".args\"\n"
+               "prev=; for a in \"$@\"; do if [ \"$prev\" = --config ]; then cp \"$a\" \"$here/" name ".config\"; fi; prev=$a; done\n"
+               (if fail
+                 (str "echo '" fail "' >&2\nexit 3\n")
+                 (str "echo 'Reformatted STDIN' >&2\nsed '2,$s/^ */" (apply str (repeat indent " ")) "/'\n"))))
+    (fs/set-posix-file-permissions f "rwxr-xr-x")
+    (str f)))
+
 (defn with-temp-root
   "Fixture: a temporary root (with an empty pod repository: a clj-kondo found there would hide
    what the tests check) for the duration of one test."

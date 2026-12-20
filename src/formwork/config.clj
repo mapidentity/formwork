@@ -12,7 +12,8 @@
    or formatter to use.
 
    Trust: a setting that makes formwork run the project's own code without anyone asking for
-   it (`needs-trust`: automatic verification) takes effect from .formwork.edn only when the
+   it (`needs-trust`: automatic verification, a formatter program) takes effect from
+   .formwork.edn only when the
    user trusts that file (`formwork trust`, recorded with the file's content in
    $XDG_CONFIG_HOME/formwork/trusted.edn: a changed file needs trusting again). A cloned
    repository cannot switch on automatic execution of its own commands; the user can, with an
@@ -23,6 +24,7 @@
      {:runtime :bb                          ; jvm | bb | lein | none | auto
       :test    {:command [\"bb\" \"test\"]}       ; the whole suite; a vector, run without a shell
       :format  {:formatter :zprint          ; cljfmt | zprint | none
+                :executable [\"zprint\"]       ; the formatter's own program (false: none, use a library)
                 :command [\"bb\" \"fmt\"]          ; whole-project formatting, on request only
                 :auto :off}                  ; off | edit | batch | finish
       :verify  {:auto :off}                 ; off | batch | each
@@ -51,7 +53,16 @@
 
 (def needs-trust
   "Settings that make formwork run project code automatically (see the namespace doc)."
-  #{:verify/auto})
+  #{:verify/auto :format/executable})
+
+(defn- runs-code?
+  "Does this value of a `needs-trust` setting run anything? (:verify/auto :off and
+   :format/executable false do not.)"
+  [k v]
+  (case k
+    :verify/auto (not= :off v)
+    :format/executable (sequential? v)
+    false))
 
 (defn attach-dir
   "Where `formwork attach` keeps its grants: $XDG_CONFIG_HOME/formwork (empty: ~/.config/formwork)."
@@ -105,6 +116,13 @@
   (cond (and (sequential? x) (seq x) (every? string? x)) (vec x)
         (and (string? x) (not (str/blank? x))) (vec (str/split (str/trim x) #"\s+"))))
 
+(defn- executable
+  "A formatter program setting: false (none: a library formats) or a command vector."
+  [x]
+  (if (or (false? x) (#{"none" "false"} (some-> x str str/trim str/lower-case)))
+    false
+    (command x)))
+
 (defn- from-file
   "The keys formwork knows, from a .formwork.edn or user config map."
   [m]
@@ -114,6 +132,7 @@
       (get-in m [:test :command]) (assoc :test/command (command (get-in m [:test :command])))
       (contains? (:format m) :formatter) (assoc :format/formatter (kw (get-in m [:format :formatter])))
       (get-in m [:format :command]) (assoc :format/command (command (get-in m [:format :command])))
+      (some? (executable (get-in m [:format :executable]))) (assoc :format/executable (executable (get-in m [:format :executable])))
       (contains? (:format m) :auto) (assoc :format/auto (kw (get-in m [:format :auto])))
       (contains? (:verify m) :auto) (assoc :verify/auto (let [v (get-in m [:verify :auto])]
                                                           (cond (true? v) :batch (false? v) :off :else (kw v))))
@@ -135,6 +154,7 @@
                                                             (case v :on :batch :true :batch :false :off v)))
       (pick :formatter "FORMWORK_FORMATTER") (assoc :format/formatter (kw (pick :formatter "FORMWORK_FORMATTER")))
       (pick :format-auto "FORMWORK_FORMAT_AUTO") (assoc :format/auto (kw (pick :format-auto "FORMWORK_FORMAT_AUTO")))
+      (some? (executable (env "FORMWORK_FORMAT_EXECUTABLE"))) (assoc :format/executable (executable (env "FORMWORK_FORMAT_EXECUTABLE")))
       (pick :tools "FORMWORK_TOOLS") (assoc :tools (set (keep #(when-not (= "none" %) (kw %))
                                                              (words (pick :tools "FORMWORK_TOOLS")))))
       (= "none" (env "FORMWORK_CLJ_KONDO")) (assoc :lint/enabled false)
@@ -184,15 +204,17 @@
                 [:user (from-file (read-user-config)) (user-config-file)]
                 [:default defaults nil]]
         ;; .formwork.edn asks for automatic execution, and the user has not trusted it
-        untrusted? (fn [k source m] (and (= :formwork source) (needs-trust k) (not= :off (get m k)) (not @trusted)))
-        ks (distinct (concat (keys defaults) [:test/command :format/command]))]
+        untrusted? (fn [k source m] (and (= :formwork source) (needs-trust k) (runs-code? k (get m k)) (not @trusted)))
+        ks (distinct (concat (keys defaults) [:test/command :format/command :format/executable]))]
     (into {}
           (for [k ks
                 :let [candidates (filter (fn [[_ m _]] (contains? m k)) layers)
                       [source m file] (first (remove (fn [[source m _]] (untrusted? k source m)) candidates))
                       refused (first (filter (fn [[source m _]] (untrusted? k source m)) candidates))]
-                :when source]
-            [k (cond-> {:value (get m k) :source source}
+                ;; a refused setting no other layer has (no default) is kept, without a value,
+                ;; to say that it waits for consent
+                :when (or source refused)]
+            [k (cond-> (if source {:value (get m k) :source source} {:value nil :source :default})
                  file (assoc :file file)
                  (and refused (= :formwork (first refused)) (= refused (first candidates)))
                  (assoc :untrusted {:value (get from-project-file k) :file project-file}))]))))

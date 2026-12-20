@@ -34,6 +34,7 @@ Linter: clj-kondo
 Formatter: cljfmt
   Config: .cljfmt.edn
   Source: project
+  Installation: the cljfmt on the PATH: /usr/local/bin/cljfmt (version 0.16.6)
   Available: yes
 
 Verification:
@@ -80,6 +81,8 @@ formatter's own file. formwork never duplicates them.
 {:verify {:auto :batch}                 ; :off (default) | :batch (end of turn) | :each (every change)
  :test   {:command ["make" "test"]}     ; instead of the discovered command
  :format {:formatter :zprint            ; :cljfmt (default) | :zprint | :none
+          :executable ["zprint"]        ; the formatter's own program (needs `formwork trust`);
+                                        ; false: none, a library formats
           :auto :finish                 ; :off (default) | :edit | :batch | :finish
           :command ["bb" "fmt"]}        ; the project's command for `formwork format --project-command`
  :lint   {:enabled true                 ; false: no diagnostics
@@ -107,14 +110,17 @@ Configuration keys may still change before 1.0. A change is listed in the
 ## Trust: who may switch on automatic test runs
 
 Automatic verification runs the project's test command without anyone asking for it, so a
-repository cannot switch it on for you.
+repository cannot switch it on for you. The same holds for a formatter program named in
+`.formwork.edn` (`:format {:executable …}`): formwork would run it on every formatting.
 
-- **A project's request**: `{:verify {:auto …}}` in `.formwork.edn` takes effect only after
+- **A project's request**: `{:verify {:auto …}}` or `{:format {:executable …}}` in
+  `.formwork.edn` takes effect only after
   `formwork trust` in the project (`/formwork trust` in Pi, `/formwork:trust` in Claude Code).
   Trust covers the file's content as it is at that moment. A changed file needs trusting again,
   and `formwork trust --remove` withdraws it. Until then, `doctor` shows the request.
 - **Your own choice**: `FORMWORK_VERIFY=batch`, or `{:verify {:auto :batch}}` in your user
-  configuration. This works anywhere, without trust.
+  configuration (and `FORMWORK_FORMAT_EXECUTABLE`, or `:format {:executable …}` there). This
+  works anywhere, without trust.
 
 Trust is recorded in `$XDG_CONFIG_HOME/formwork/trusted.edn`. [SECURITY.md](../SECURITY.md)
 lists everything that runs project code, and when.
@@ -141,8 +147,46 @@ Formatting is off unless you ask for it. formwork does not define a style.
   has not been measured (see [research.md](research.md)).
 - **The project's own command**: `formwork format --project-command` runs the project's
   formatting task (or `:format {:command …}`) for the whole project.
-- cljfmt and zprint run as libraries inside Babashka. `formwork setup` fetches the one the
-  project uses.
+
+### Which installation
+
+formwork formats a form as the project's own formatting would leave it, so it uses the
+formatter's version the project uses. It takes the first of these that applies:
+
+1. **A program you name**: `:format {:executable ["zprint"]}` (or a path, which in
+   `.formwork.edn` is relative to that file), or `FORMWORK_FORMAT_EXECUTABLE`. From a
+   repository's `.formwork.edn` only after `formwork trust`.
+2. **A version the project declares**: `zprint/zprint`, `dev.weavejester/cljfmt` or
+   `cljfmt/cljfmt` with a Maven version in `bb.edn`, `deps.edn` (its `:deps`, then its aliases)
+   or `project.clj` (its `:dependencies`, then its profiles). The first one found is used, and
+   `doctor` lists the others. formwork loads it as a library, but only after `formwork setup`
+   in a project that declares it. Setup fetches it from Clojars when it is missing and records
+   its jar. The project chose that version, and its own dependency resolution can put any jar
+   under that name in your local Maven repository. A different jar under that version needs
+   setup again.
+3. **The formatter's program on the `PATH`**: `zprint` or `cljfmt`.
+4. **formwork's own library**: cljfmt 0.13.1 or zprint 1.3.0, which `formwork setup` fetches.
+
+`doctor` shows which one, under "Installation", with a program's version.
+`:format {:executable false}` or `FORMWORK_FORMAT_EXECUTABLE=none` leaves programs out: a
+library formats.
+
+A program runs once per changed form. It reads the form on its input and writes the result on
+its output, in a private directory of formwork's, so it finds no project file by itself. The
+project's settings reach it only as data formwork read:
+- **zprint:** the options map, on its command line. formwork refuses options that hold a list
+  or a symbol, because zprint's command line evaluates them.
+- **cljfmt:** `--config` with the project's file. A `.cljfmt.edn` is passed as it is. A
+  `.cljfmt.clj` never is, because cljfmt reads a `.clj` configuration with `#=` evaluation on.
+  formwork reads it with evaluation off and passes its own copy of the data.
+
+Nesting notes use the same installation to tell the formatter's layouts from mistakes.
+
+In a monorepo, each module's files are formatted with the module's installation: a version a
+module declares applies to its files, and `formwork setup` is run in that module. One version
+of a library can be loaded per formwork process, so a `formwork format` run over modules that
+declare different versions formats with the first file's version and says why it left the
+other files. A file formatted with another installation than the first file's names it.
 
 ## Verification
 
@@ -221,6 +265,7 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 | `FORMWORK_VERIFY` | `off`, `batch`, `each` |
 | `FORMWORK_FORMAT_AUTO` | `off`, `edit`, `batch`, `finish` |
 | `FORMWORK_FORMATTER` | `cljfmt`, `zprint`, `none` |
+| `FORMWORK_FORMAT_EXECUTABLE` | the formatter's program (a command), or `none`: a library formats |
 | `FORMWORK_TOOLS` | comma list of agent tools, or `none` |
 | `FORMWORK_RUNTIME` | `auto`, `jvm`, `lein`, `bb`, `none` |
 | `FORMWORK_CLJ_KONDO` | a path to clj-kondo, or `none` |

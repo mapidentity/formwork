@@ -969,3 +969,169 @@ Not covered:
 - harness sessions with a model, in either harness;
 - macOS and Windows installs (macOS ran in CI only);
 - formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
+
+## 12. 0.6.0
+
+0.6.0 answers two points of a second report from a production code base: "new" notes and
+findings are judged against the session's start, and formwork formats with the project's own
+formatter installation.
+
+### New since the session began **[tested]**
+
+A report from a project outside this repository showed two faults after shell commands:
+- a file restored to the session's starting text, by `git checkout` say, was reported with
+  the nesting note it had all along, and a clj-kondo finding it had all along counted as new;
+- the nesting note did not say which file it meant, after a command that changed several.
+
+The cause: "new" was judged against the text formwork saw last. After a command, the snapshot
+already held the new text. Nothing compared it with the session's start, which formwork keeps
+for formatting (`baseline.edn`).
+
+What changed:
+- `project/check-file!` takes the text before a command from the caller, and the session's
+  starting text from the baseline. A file the command created has no text before it.
+- `check/change` drops a nesting note that either earlier text had: the one formwork saw last,
+  and the session's start.
+- clj-kondo findings are compared with both texts at once (`lint/union-findings`). A finding
+  counts as new only if the file now has it more often than either earlier text had. The
+  session's start is linted only when something new is left after the first comparison.
+- The note reads "Check the nesting in `path` — …".
+
+Tests: `check_test` (a restored file reports nothing, a new mismatch is still reported, a
+finding restored from the start is not new, a second unused binding is) and an end-to-end
+command sequence in `integration_test`.
+
+**Cost [measured].** `test/perf/overhead.clj`, as an unprivileged user on Linux, alternating
+`main` and the branch, two rounds each. Milliseconds for the small, medium and large generated
+projects, each the median of 5 warm runs:
+- **an edit, valid code:**
+  - with the first version: `main` 172/158/187 and 173/163/185, the branch 191/201/223 and
+    199/183/207;
+  - with the final one: `main` 182/187/192 and 181/198/189, the branch 152/170/194 and
+    168/170/192.
+- **a shell command, one file changed:**
+  - with the first version: `main` 178/187/248 and 170/182/243, the branch 186/192/246 and
+    174/189/250;
+  - with the final one: `main` 190/197/232 and 181/180/236, the branch 151/192/248 and
+    204/173/237.
+
+The first version read the session's start on every edit and was 20–40 ms slower on an edit.
+The final one compares with an earlier text only while a note is left to report, and is within
+the spread of `main`'s rounds.
+
+### Which installation formats **[tested]**
+
+The same report noted that formwork formatted with its own pinned zprint, while the project ran
+zprint at the version it chose. formwork formats only the forms an agent changed, and nesting
+notes use the formatter's layout. Both should match what the project's own formatting does, so
+the version that matters is the project's. formwork now resolves an *installation*
+(`format/installation`), the first of:
+1. a program named in configuration;
+2. a version the project declares;
+3. the formatter's program on the `PATH`;
+4. formwork's own library.
+
+The order follows how sure formwork can be that it is the project's version. A configured
+program is a statement. A declared version is in the project's files. A program on the `PATH`
+is the user's, and probably what they run. formwork's pin is a guess.
+
+**The programs [tested].** zprint 1.3.0's native program (zprintl) and cljfmt 0.16.6's, run as
+an unprivileged user:
+- **zprint:**
+  - It reads the form on stdin and writes it on stdout, with an options map as its argument.
+  - It starts in 13–26 ms.
+  - `-v` prints the version, on stderr.
+  - It evaluates lists in that map with sci: `{:width (+ 10 10)}` gave width 20. sci refused
+    `spit`, `System/getenv`, Java field access and `#=`.
+  - It reads `~/.zprintrc` as it does in a terminal, and with `:search-config?` it searches the
+    working directory upward.
+- **cljfmt:**
+  - `cljfmt fix -` reads stdin and writes stdout, with its notice on stderr.
+  - It starts in 5–20 ms, and `--version` prints the version.
+  - By default it ignores a `.cljfmt.clj` in the working directory, with a warning.
+  - But `--config path/.cljfmt.clj` evaluated `#=`, even without `--read-clj-config-files`: the
+    test created a file.
+
+So formwork:
+- runs a program in a private directory of its own (`formatter` under the state directory,
+  0700);
+- passes zprint the options as a map, and refuses a map that holds a list or a symbol;
+- passes cljfmt an `.edn` file as it is, and of a `.clj` file only its own copy of the data,
+  read with `#=` evaluation off and checked to read back the same way.
+
+One process runs per changed form, with a 10-second limit.
+
+**Declared versions [read] [judgment].** formwork reads `zprint/zprint`,
+`dev.weavejester/cljfmt` and `cljfmt/cljfmt` with a Maven version from:
+- `bb.edn`;
+- `deps.edn`: `:deps`, then each alias's `:extra-deps`, `:deps` and `:replace-deps`;
+- `project.clj`: `:dependencies`, then the profiles.
+
+The first is used, and doctor lists the rest. One version of a library can be loaded per
+process. A second module that declares another version is told so and not formatted. The hooks
+check one file at a time, with its module's installation. `formwork format` first asks for
+the installation of the first file's module, not the root's: the first version asked for
+the root's, so at a monorepo root that declares nothing formwork's own version was loaded
+first, and a module declaring another version was refused (found while writing the release
+notes; `each-module-formats-with-its-own-installation`).
+- **The risk:** loading the version in formwork's process from the hooks would give a
+  repository a new path. It could name a version that only its own `:mvn/repos` serves. After
+  `clojure -P`, formwork would load that jar, for a nesting note, with no one's consent. Before,
+  formwork chose the coordinate itself.
+- **The answer:** a declared version is loaded only after `formwork setup` has fetched or found
+  it and recorded its jar's SHA-256 (`set-up.edn` beside the program directory). A changed jar
+  needs setup again.
+
+**Compared with the real programs, as an unprivileged user [tested]:**
+- **zprint:** the program and the library (both 1.3.0) produced the same text in a project at
+  width 40. A logging wrapper showed one program call per form.
+- **cljfmt:** the 0.16.6 program and the 0.13.1 library produced the same text for a sample
+  with a custom indent rule. A `.cljfmt.clj` with a regular-expression key gave the same result
+  through formwork's copy. One holding `#=(spit …)` was refused: the program was not called,
+  and no file was written.
+- **Nesting notes:** the two zprint layouts of §7 and a real mistake gave the same notes through
+  the program as through the library, at widths 80 and 40. At 40, the first layout is a note in
+  both, because it is not zprint's layout at that width.
+- **Declared version:** a project declaring zprint 1.2.9, which was already in `~/.m2`, was not
+  available until `formwork setup`. Setup recorded the jar's SHA-256, and the project then
+  formatted with 1.2.9, although a zprint 1.3.0 program was on the `PATH`.
+
+Tests: `installation_test` (the order, declared versions, stand-in programs for both
+formatters, the setup record) and `formatter-installations` end to end (`PATH`,
+`:executable false`, the environment variable, trust, a declared version never fetched by
+itself). The stand-ins are shell scripts, so CI needs neither program.
+
+**`formwork format` at a monorepo root [tested].** A git repository with a root `.formwork.edn`
+choosing zprint (programs off), module `a` declaring zprint 1.2.9 (set up in `a`), and module
+`b` declaring nothing, as an unprivileged user:
+- `formwork format a/src/a/core.clj` from the root: the first version refused the file
+  ("zprint/zprint 1.3.0 is already loaded in this process, so zprint/zprint 1.2.9 cannot be
+  loaded beside it."); 0.6.0 formats it with 1.2.9 and names it in the "With …" line.
+- Both files in one run: `a`'s is formatted with 1.2.9, and `b`'s line says why it was left.
+- `b`'s file alone: formatted with formwork's own 1.3.0.
+
+**Cost [measured].** Resolving the installation reads no more than the hooks read already,
+but formwork has more code to load: its namespaces load in 43.5 ms in Babashka, against 39 ms
+for 0.5.2 (five runs each). On identical projects, as an unprivileged user on Linux:
+- one-file project, the edit hook, 40 runs alternating, twice: 0.5.2 142 and 145 ms, 0.6.0 150
+  and 151 ms (medians);
+- `overhead.clj`'s small project, 30 runs alternating: 0.5.2 185 ms, with only "new since the
+  session began" 182 ms, 0.6.0 181 ms;
+- `overhead.clj` itself, built from the same sources for both, two rounds: its edit rows for
+  0.6.0 ranged from 7 ms below to 32 ms above 0.5.2's, and one version's cells differed by up
+  to 21 ms between its two rounds. The alternating runs above do not show the 32 ms, so it is
+  the noise of medians of 5, not the change.
+
+`overhead.clj` builds its projects from the checkout's own sources, so two versions compared
+with it as it is time different projects; the comparison in §12's first part did that too.
+
+### Testing before release **[tested]**
+
+On Linux, as unprivileged users, on the release tree:
+- unit tests: 114 tests, 812 assertions;
+- end to end: 62 tests, 390 assertions;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- none skipped;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346).

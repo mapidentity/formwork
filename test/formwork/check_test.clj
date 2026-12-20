@@ -50,6 +50,32 @@
       (is (str/includes? (:note r) "\nNot repaired automatically: the indentation calls for line 4: remove `)]`, but that would put line 5"))
       (is (= :repaired (:status (check/change {:path "src/a.clj" :new-text new :lint? false}))) "a new file: nothing to compare with"))))
 
+(deftest new-since-the-session-began-test
+  (let [odd "(ns a)\n\n(defn g [x]\n  (cond\n    (pos? x) 1)\n    :else 2)\n"
+        tidy "(ns a)\n\n(defn g [x]\n  (cond\n    (pos? x) 1)\n  :else 2)\n"]
+    (testing "a nesting note names its file"
+      (is (str/includes? (:note (check/change {:path "src/a.clj" :old-text tidy :new-text odd}))
+                         "Check the nesting in src/a.clj — "))
+      (is (str/includes? (:note (check/change {:path "a.clj" :display-path "mod/src/a.clj" :old-text tidy :new-text odd}))
+                         "Check the nesting in mod/src/a.clj — ")))
+    (testing "put back as the session found it: what the file had then is not new"
+      ;; a command reformatted the file (formwork saw `tidy`), another put it back (`odd`)
+      (is (nil? (:note (check/change {:path "src/a.clj" :old-text tidy :new-text odd :baseline-text odd})))))
+    (testing "what neither the session's start nor the last text had is still new"
+      (let [worse (str odd "\n(defn h [y]\n  (let [z y]\n    z)\n    y)\n")]
+        (is (str/includes? (:note (check/change {:path "src/a.clj" :old-text tidy :new-text worse :baseline-text odd}))
+                           "line 11 `y)`"))))
+    (testing "the same for clj-kondo's findings"
+      (let [start "(ns a)\n\n(defn f [x unused]\n  (inc x))\n"
+            cleaned "(ns a)\n\n(defn f [x]\n  (inc x))\n"]
+        (is (empty? (:findings (check/change {:path "src/a.clj" :old-text cleaned :new-text start :baseline-text start}))))
+        (is (= 1 (count (:findings (check/change {:path "src/a.clj" :old-text cleaned :new-text start})))))
+        (is (empty? (:findings (check/change {:path "src/a.clj" :new-text start :baseline-text start})))
+            "deleted and made again: nothing seen in between, but the session started with it")
+        (is (= 1 (count (:findings (check/change {:path "src/a.clj" :old-text cleaned :baseline-text start
+                                                  :new-text "(ns a)\n\n(defn f [x unused other]\n  (inc x))\n"}))))
+            "a second unused binding is new: each finding counts as often as one earlier text has it")))))
+
 (deftest nesting-and-formatter-layout-test
   (let [odd "(ns a)\n\n(defn g [x]\n  (cond\n    (pos? x) 1)\n    :else 2)\n"
         note? #(str/includes? (str (:note (check/change (merge {:path "src/a.clj" :new-text odd :lint? true} %)))) "Check the nesting")]

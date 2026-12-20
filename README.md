@@ -11,7 +11,7 @@ connecting developer intent, source code, runtime state and verifiable feedback.
 the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
 in this README works without it.
 
-**Version 0.5.2: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**Version 0.6.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -133,7 +133,9 @@ at the start of a session. Examples: no clj-kondo, or a `.formwork.edn` waiting 
 formwork adapts to the project; the project does not adapt to formwork:
 - **Linting**: clj-kondo with the project's `.clj-kondo/` configuration.
 - **Formatting**: the project's formatter (cljfmt or zprint) with its settings, falling back to
-  cljfmt's standard settings.
+  cljfmt's standard settings. It uses the version the project declares, or the formatter's
+  program on the `PATH`, before its own
+  ([which installation](docs/configuration.md#which-installation)).
 - **Tests**: the project's own test command (a `bb.edn` task, a `Makefile` target, a
   `deps.edn` alias, `lein test`, an npm script).
 - **Runtime**: Babashka, the Clojure CLI or Leiningen, as the project uses them.
@@ -196,8 +198,8 @@ formwork's hooks carry it into the agent's turn. What 0.4.0 does:
   formwork cannot attribute to the agent ever blocks it.
 
 It is in your development alias only; your application and its production classpath never
-see it. It is a git dependency at formwork's release tag, with no package of its own. 0.5.1
-and 0.5.2 changed only its version string, so its coordinate stays `v0.5.0`:
+see it. It is a git dependency at formwork's release tag, with no package of its own. 0.5.1,
+0.5.2 and 0.6.0 changed only its version string, so its coordinate stays `v0.5.0`:
 
 ```clojure
 ;; deps.edn
@@ -294,7 +296,7 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 |---|---|
 | `formwork needs Babashka (bb)` | install Babashka; `FORMWORK_BB` points at a `bb` elsewhere |
 | doctor: `Executable: not installed` | no clj-kondo: `formwork setup`, put one on the `PATH`, or `FORMWORK_CLJ_KONDO=/path` |
-| doctor: formatter `Available: no` | `formwork setup` in the project |
+| doctor: formatter `Available: no` | `formwork setup` in the project; for a program, put it on the `PATH` or correct `:format {:executable …}` |
 | doctor: `Status: inactive` | no project file above this directory, and no projects below it in this repository: formwork checks only the Clojure files an agent edits here |
 | `formwork test`: needs the Clojure CLI and a JDK | a JVM project on a machine without Java: install them, or set a test command that works here |
 | the wrong test command | `{:test {:command [...]}}` in `.formwork.edn`; doctor shows where the current one comes from |

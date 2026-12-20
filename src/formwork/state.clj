@@ -36,6 +36,16 @@
       (try (fs/set-posix-file-permissions dir "rwx------") (catch Exception _ nil))))
   dir)
 
+(defn private-dir!
+  "Directory `name` under the state base directory, created private to the user when needed;
+   nil when it cannot be created. Not a project's: for work of formwork's own (a formatter
+   program runs there, away from every project's files)."
+  [name]
+  (try
+    (create-private-dirs! (base-dir))
+    (create-private-dirs! (str (fs/path (base-dir) name)))
+    (catch Exception _ nil)))
+
 (defn ensure-dir!
   "The project's state directory, created when needed (base directory included, both private
    to the user). nil when it cannot be created."
