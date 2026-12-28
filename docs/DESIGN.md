@@ -1244,3 +1244,52 @@ One unit test failed for the unprivileged user, and on 0.6.0's tree too: under i
 (0002) the test's hand-written runtime header was group-writable, so the loop's reader skipped
 it before reading its version. The product rule is right; the test now writes the file 0600, as
 the library does (6827d41).
+
+### Release testing (0.7.0) **[tested]**
+
+Released on 2026-12-28: tag `v0.7.0` (tag object b2d1df6) names 65d7f86, the merge of
+`release-0.7.0` into `main`, whose tree is the release branch's.
+- **The first CI run on the release branch got no macOS runner** (run 52269972805: "The job was
+  not acquired by Runner of type hosted even after multiple attempts"; GitHub's capacity
+  notice for macOS arm64). No test ran there; Linux and the Pi job passed. The same commit,
+  pushed under a temporary branch name (since deleted), ran again.
+- CI then passed on Linux, macOS and the Pi job: unit 116 tests, 828 assertions; the reporting
+  library 16/84 twice, with its dependency checks:
+  - the release commit, 7695e60: run 52279654992;
+  - `main` after the merge, 65d7f86: run 52281587032.
+
+  The tag's own run (52283597688, on the same commit) passed on Linux and the Pi job, and its
+  macOS job again got no runner and was cancelled without a step. The tag's commit has
+  passed on macOS in 52281587032; re-running that job needs the owner's GitHub login.
+
+From GitHub, each as an unprivileged user with a 0.6.0 install, on Linux:
+- **Pi 1.9.1:**
+  - an unpinned project install moved from e7a6fcc to 65d7f86 with `pi update --extensions
+    --approve`;
+  - a user install pinned `@v0.6.0` stayed under `pi update --extensions`, and `pi install
+    …@v0.7.0` replaced its entry;
+  - with no model configured, `pi --mode rpc`: `/formwork version` gave `formwork 0.7.0`. In a
+    project whose `.formwork.edn` asks for `{:verify {:auto :batch}}`, `/formwork` showed it
+    waiting for `formwork trust`; with `{:trust {:projects ["~/trust070"]}}` in the user's
+    configuration it showed "batch (formwork (.formwork.edn; trusted by :trust in
+    /home/fwpi51/.config/formwork/config.edn, folder /home/fwpi51/trust070))", the trusted
+    folder with `~` expanded, and the file's trust.
+- **Claude Code 2.1.346:**
+  - a pinned `#v0.6.0` install stayed at 0.6.0 under `claude plugin marketplace update` and
+    `claude plugin update`;
+  - removing the marketplace, adding it at `#v0.7.0` and installing gave 0.7.0;
+  - the installed copy's `bin/formwork` reported 0.7.0; in the same kind of project,
+    `FORMWORK_TRUST=$HOME/t070` made the request trusted, and `FORMWORK_TRUST=none` left
+    `verify/auto` at "off".
+- **The command line:** a clone pinned at `v0.6.0` was moved to `main` and updated with `git
+  pull` (e7a6fcc to 65d7f86), then pinned with `git checkout v0.7.0`; `formwork` on the `PATH`
+  was that installation.
+
+The earlier tags are unchanged. formwork-report changed only its version string, so its
+coordinate stays `v0.5.0`.
+
+Not covered:
+- harness sessions with a model, in either harness;
+- macOS installs (macOS ran in CI only);
+- a container rebuilt for real: the folder setting was tried in fresh users' configurations and
+  in the environment, which is what a rebuilt container leaves.
