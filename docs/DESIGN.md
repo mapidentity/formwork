@@ -1479,3 +1479,56 @@ the operating system, was 35035, which Docker's embedded DNS server also listens
 127.0.0.11. formwork's listener check counts every listening socket on the port, and accepts
 only 127.0.0.1, ::1 and ::ffff:127.0.0.1, so it refused: the conservative rule working as
 designed, met by a coincidence of ports in a container. Not changed here.
+
+### Release testing (0.8.0) **[tested]**
+
+Released on 2026-12-28: tag `v0.8.0` (tag object b779a58) names b609af5, the merge of
+`release-0.8.0` into `main`, whose tree is the release branch's.
+- CI passed on Linux, macOS and the Pi job: unit 120 tests, 848 assertions; the reporting
+  library 16/84 twice, with its dependency checks; the Pi extension's 12 scenarios:
+  - the release commit, a808ad7: run 52353895498;
+  - `main` after the merge, b609af5: run 52373040288. Its first attempt failed in the Pi job's
+    install step (Babashka, clj-kondo and Pi), after 6 s and before any test; the Linux job
+    had installed the same Babashka and clj-kondo at the same time, and each download answered
+    afterwards. The same commit, pushed under a temporary branch name (since deleted), passed
+    every job (run 52376358515), and the owner's re-run of the failed job passed;
+  - the tag: run 52379528061 passed on Linux and the Pi job; its macOS job got no runner ("The
+    job was not acquired by Runner of type hosted even after multiple attempts", with GitHub's
+    capacity notice for macOS arm64) and was cancelled without a step. The tag's commit has
+    passed on macOS in 52373040288 and 52376358515; re-running that job needs the owner's
+    GitHub login.
+
+From GitHub, each as an unprivileged user with a 0.7.1 install, on Linux, in a Babashka project
+with a 450 KB namespace and a 4.4 MB data file:
+- **Pi 1.9.1:**
+  - an unpinned project install moved from 44d0bee to b609af5 with `pi update --extensions
+    --approve`;
+  - a user install pinned `@v0.7.1` stayed under `pi update --extensions`, and `pi install
+    …@v0.8.0` replaced its entry; the installed extension waits 300 s for the checks after a
+    tool;
+  - with no model configured, `pi --mode rpc`: the session's start notified that the data file
+    is too large to follow, with the advice and `{:files {:max-mb 5}}`; `/formwork` showed
+    "Followed files: smaller than 4 MB (default)" and the same advice under "Not followed".
+    With `{:files {:max-mb 5}}` in `.formwork.edn`, `/formwork` showed "smaller than 5 MB
+    (formwork (.formwork.edn))" and nothing under "Not followed", and the installed copy
+    restored a bracket that a script had dropped from the data file (`after-command`, 26 s).
+- **Claude Code 2.1.346:**
+  - a pinned `#v0.7.1` install stayed at 0.7.1 under `claude plugin marketplace update` and
+    `claude plugin update`;
+  - removing the marketplace, adding it at `#v0.8.0` and installing gave 0.8.0, whose
+    PostToolUse and PostToolUseFailure hooks have a 300 s timeout;
+  - the installed copy's hooks: SessionStart returned the notice with the advice as
+    `systemMessage`; with `FORMWORK_FILES_MAX_MB=5`, a `Bash` PostToolUse after a script's
+    change to the data file returned the repair as additional context (26 s), and `doctor`
+    showed "smaller than 5 MB (invocation)".
+- **The command line:** a clone pinned at `v0.7.1` was moved to `main` and updated with `git
+  pull` (44d0bee to b609af5), then pinned with `git checkout v0.8.0`; `formwork` on the `PATH`
+  was that installation, followed the data file under the project's `{:files {:max-mb 5}}`,
+  and restored it after a script's change (27 s).
+
+The earlier tags are unchanged. formwork-report changed only its version string, so its
+coordinate stays `v0.5.0`.
+
+Not covered: harness sessions with a model, in either harness (the edit hooks' new timeouts
+were read from the installed settings, not met by a slow check in a live session); macOS for the
+install checks.
