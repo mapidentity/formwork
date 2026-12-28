@@ -12,12 +12,12 @@
     "PostToolUse": [
       { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [ { "type": "command", "name": "formwork-post-tool",
-                     "command": "formwork hook", "timeout": 60 } ] }
+                     "command": "formwork hook", "timeout": 300 } ] }
     ],
     "PostToolUseFailure": [
       { "matcher": "^(edit|write_file|run_shell_command|mcp__.*)$",
         "hooks": [ { "type": "command", "name": "formwork-post-tool-failure",
-                     "command": "formwork hook", "timeout": 60 } ] }
+                     "command": "formwork hook", "timeout": 300 } ] }
     ],
     "PostToolBatch": [
       { "hooks": [ { "type": "command", "name": "formwork-post-batch",

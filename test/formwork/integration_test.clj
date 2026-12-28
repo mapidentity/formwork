@@ -496,7 +496,10 @@
                                      "src/demo/big.clj" (big-namespace "demo.big" 420000)
                                      "test/demo/big_test.clj" "(ns demo.big-test\n  (:require [clojure.test :refer [deftest is]]\n            [demo.big :as big]))\n\n(deftest answer-test\n  (is (= 42 (big/answer))))\n"))
         big (str (fs/path dir "src/demo/big.clj"))
-        edit! (fn [from to] (spit big (str/replace-first (slurp big) from to)))
+        edit! (fn [from to]
+                (let [text (slurp big)]
+                  (when-not (str/includes? text from) (throw (ex-info (str "not in big.clj: " from) {})))
+                  (spit big (str/replace-first text from to))))
         bash #(hook dir {:hook_event_name "PostToolUse" :tool_name "Bash" :tool_input {:command "python3 edit.py"}} %)]
     (testing "a file over 0.2.0–0.7.0's limit of 400 KB is followed"
       (is (not (str/includes? (:out (hook dir {:hook_event_name "SessionStart"})) "too large")))
@@ -517,10 +520,29 @@
             (str "(ns demo.data)\n\n(def rows\n  [" (str/join " " (range 700000)) "])\n"))
       (let [start (:out (hook dir {:hook_event_name "SessionStart"}))]
         (is (str/includes? start "1 Clojure file is too large to follow (4 MB or more): src/demo/data.clj (4.8 MB)"))
-        (is (str/includes? start "a shell command's change is not noticed")))
+        (is (str/includes? start "a shell command's change is not noticed"))
+        (is (str/includes? start "Split it into smaller files, or raise the limit and accept slower checks")
+            "what the user can do about it")
+        (is (str/includes? start "{:files {:max-mb 5}} in .formwork.edn or ")))
       (is (not (str/includes? (:out (hook dir {:hook_event_name "SessionStart"})) "too large")))
-      (is (str/includes? (:out (fw dir ["doctor"]))
-                         "Not followed, too large to follow (4 MB or more): src/demo/data.clj (4.8 MB); only an edit tool's change to it is checked")))))
+      (let [doctor (:out (fw dir ["doctor"]))]
+        (is (str/includes? doctor "Followed files: smaller than 4 MB (default)"))
+        (is (str/includes? doctor (str "Not followed, too large to follow (4 MB or more): src/demo/data.clj (4.8 MB); "
+                                       "only an edit tool's change to it is checked. Split it into smaller files, or raise the limit")))))
+    (testing "the limit is a setting"
+      (let [doctor (:out (fw dir ["doctor"] {:extra {"FORMWORK_FILES_MAX_MB" "5"}}))]
+        (is (str/includes? doctor "Followed files: smaller than 5 MB (invocation)"))
+        (is (not (str/includes? doctor "Not followed"))))
+      (is (str/includes? (:out (fw dir ["doctor"] {:extra {"FORMWORK_FILES_MAX_MB" "40"}}))
+                         "Followed files: smaller than 40 MB (invocation); a change to a file above 30 MB may take longer to check than the 300 s a hook may run"))
+      (spit (str (fs/path dir ".formwork.edn")) "{:files {:max-mb 0.3}}\n")
+      (let [doctor (:out (fw dir ["doctor"]))]
+        (is (str/includes? doctor "Followed files: smaller than 300 KB (formwork (.formwork.edn))"))
+        (is (str/includes? doctor "Not followed, too large to follow (300 KB or more): src/demo/data.clj (4.8 MB), src/demo/big.clj (420 KB); only an edit tool's change to one is checked. Split them")))
+      (is (str/includes? (:out (hook dir {:hook_event_name "SessionStart"})) "2 Clojure files are too large to follow (300 KB or more)")
+          "a new set of files is told again")
+      (edit! "(defn answer []\n  42)" "(defn answer [] (inc 41)")
+      (is (= "" (:out (bash nil))) "a shell command's change to a file over the limit is not noticed"))))
 
 ;; ------------------------------------------------------------------ configuration
 

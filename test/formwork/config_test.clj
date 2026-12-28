@@ -48,3 +48,17 @@
         (is (= "FORMWORK_TRUST, folder /w" (config/describe-trust {:by :folder :folder "/w" :source :invocation :variable "FORMWORK_TRUST"})))
         (is (= ":trust in /c.edn, all projects" (config/describe-trust {:by :folder :folder :all :source :user :file "/c.edn"})))
         (finally (fs/delete-tree root))))))
+
+(deftest the-file-size-limit
+  (when-not (System/getenv "FORMWORK_FILES_MAX_MB")
+    (let [limit (fn [project-config & [user-config]]
+                  (with-user-config user-config
+                    #(get (config/resolve-config {:formwork-config {:config project-config :file "/p/.formwork.edn"}} {})
+                          :files/max-mb)))]
+      (is (= {:value 4 :source :default} (limit nil)))
+      (is (= {:value 8 :source :formwork :file "/p/.formwork.edn"} (limit {:files {:max-mb 8}})))
+      (is (= 0.5 (:value (limit {:files {:max-mb 0.5}}))) "fractions of a MB")
+      (is (= {:value 6 :source :user :file (config/user-config-file)} (limit nil {:files {:max-mb 6}})))
+      (is (= 8 (:value (limit {:files {:max-mb 8}} {:files {:max-mb 6}}))) "the project's file wins over the user's")
+      (doseq [bad [0 -1 "big" :large nil ##Inf]]
+        (is (= 4 (:value (limit {:files {:max-mb bad}}))) (str "ignored: " (pr-str bad)))))))

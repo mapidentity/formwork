@@ -21,16 +21,6 @@
   #{".git" ".hg" ".svn" ".cpcache" ".clj-kondo" ".lsp" ".shadow-cljs" ".formwork" ".calva"
     "target" "node_modules"})
 
-(def max-size
-  "Files of this size (bytes) or larger are not followed: generated code and data dumps. An edit
-   tool's change to one is still checked; a shell command's change to one is not noticed, and
-   formatting at the end of a turn, automatic verification and the analysis of other files'
-   calls into it leave it out (`oversized` names them for doctor and the session's start).
-   Checking a change of a large file costs up to about 8 s per MB (both texts linted, the
-   nesting rule over the whole file): a shell command's change to a file just under this size,
-   with a repair, took 34 s on a development machine, within a hook's 60 s."
-  4000000)
-
 (defn- walk
   "Calls (visit relative-path size modified-millis) for each Clojure file under `root` the walk
    reaches."
@@ -55,22 +45,23 @@
         :visit-file-failed (fn [_ _] :continue)}))))
 
 (defn scan
-  "{relative-path [modified-millis size]} of the Clojure files under `root` (smaller than
-   `max-size`)."
-  [root]
+  "{relative-path [modified-millis size]} of the Clojure files under `root` smaller than
+   `max-bytes`: the ones formwork follows (formwork.project/max-bytes). Larger ones are generated
+   code and data dumps, or too large to check after every change."
+  [root max-bytes]
   (let [acc (volatile! (transient {}))]
     (walk root (fn [rel size modified]
-                 (when (< size max-size)
+                 (when (< size max-bytes)
                    (vswap! acc assoc! rel [modified size]))))
     (persistent! @acc)))
 
 (defn oversized
   "[[relative-path size] ...] of the Clojure files under `root` that `scan` leaves out for their
    size, largest first."
-  [root]
+  [root max-bytes]
   (let [acc (volatile! [])]
     (walk root (fn [rel size _]
-                 (when (>= size max-size)
+                 (when (>= size max-bytes)
                    (vswap! acc conj [rel size]))))
     (vec (sort-by (fn [[rel size]] [(- size) rel]) @acc))))
 

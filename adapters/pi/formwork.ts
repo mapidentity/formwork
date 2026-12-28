@@ -105,6 +105,10 @@ type Run = { code: number; out: string };
 // reported once, not after every tool call.
 let unavailable: string | undefined;
 
+// How long the check after a tool may take: a change to a large file costs up to about 8 s per
+// MB to check, and `:files {:max-mb N}` lets a project follow files up to N MB (formwork.cli/hook-mb).
+const CHECK_TIMEOUT_MS = 300_000;
+
 // `json`: the command answers in JSON on stdout (the hook); its stderr is not mixed in, so that a
 // warning there cannot make the answer unreadable after pointers were already taken
 function formwork(args: string[], cwd: string, opts: { input?: string; timeoutMs?: number; signal?: AbortSignal; json?: boolean } = {}): Promise<Run> {
@@ -309,13 +313,13 @@ export default function (pi: ExtensionAPI) {
 			if (!dirty.has(path)) return "";
 			dirty.delete(path);
 			const args = old === undefined ? ["after-edit", path, ...session] : ["after-edit", path, "--before", "-", ...session];
-			const note = (await formwork(args, cwd, { input: old, signal })).out;
+			const note = (await formwork(args, cwd, { input: old, signal, timeoutMs: CHECK_TIMEOUT_MS })).out;
 			if (FORMAT !== "edit") return note;
 			return [note, formatted(await formwork(["format", path, ...session], cwd, { signal }))].filter((n) => n).join("\n\n");
 		}
 		if (!PROJECT || READ_ONLY.has(event.toolName) || event.toolName === "edit" || event.toolName === "write") return "";
 		if ([...pending.values()].some((n) => n > 0)) return ""; // an edit in this turn is still running
-		const note = (await formwork(["after-command", ...session], cwd, { signal })).out;
+		const note = (await formwork(["after-command", ...session], cwd, { signal, timeoutMs: CHECK_TIMEOUT_MS })).out;
 		if (event.toolName === "bash") {
 			// the agent ran the tests itself: remember what it saw instead of running them again
 			const output = event.content.map((c) => (c as { text?: string }).text ?? "").join("\n");

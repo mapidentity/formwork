@@ -8,11 +8,11 @@
     ],
     "PostToolUse": [
       { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
-        "hooks": [ { "type": "command", "command": "formwork hook" } ] }
+        "hooks": [ { "type": "command", "command": "formwork hook", "timeout": 300 } ] }
     ],
     "PostToolUseFailure": [
       { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
-        "hooks": [ { "type": "command", "command": "formwork hook" } ] }
+        "hooks": [ { "type": "command", "command": "formwork hook", "timeout": 300 } ] }
     ],
     "PostToolBatch": [
       { "hooks": [ { "type": "command", "command": "formwork hook", "timeout": 120 } ] }
