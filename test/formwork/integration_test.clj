@@ -478,6 +478,50 @@
       (hook (fs/path (:root *dirs*) d) {:hook_event_name "SessionStart"}))
     (is (empty? (fs/glob (fs/path (:root *dirs*) "cache" "formwork") "{jsrepo,many,checkouts}-*")))))
 
+;; ------------------------------------------------------------------ large files
+
+(defn- big-namespace
+  "Namespace `ns`: `answer` first, then small functions up to `bytes`."
+  [ns bytes]
+  (let [sb (StringBuilder. (str "(ns " ns ")\n\n(defn answer [] 42)\n"))]
+    (loop [i 0]
+      (when (< (.length sb) bytes)
+        (.append sb (str "\n(defn f" i " [x]\n  (+ x " i "))\n"))
+        (recur (inc i))))
+    (str sb)))
+
+(deftest large-files
+  (let [dir (project! "large" (assoc bb-project
+                                     "bb.edn" "{:paths [\"src\"]\n :tasks {test {:extra-paths [\"test\"]\n               :task (do (require 'demo.core-test 'demo.big-test) (clojure.test/run-tests 'demo.core-test 'demo.big-test))}}}\n"
+                                     "src/demo/big.clj" (big-namespace "demo.big" 420000)
+                                     "test/demo/big_test.clj" "(ns demo.big-test\n  (:require [clojure.test :refer [deftest is]]\n            [demo.big :as big]))\n\n(deftest answer-test\n  (is (= 42 (big/answer))))\n"))
+        big (str (fs/path dir "src/demo/big.clj"))
+        edit! (fn [from to] (spit big (str/replace-first (slurp big) from to)))
+        bash #(hook dir {:hook_event_name "PostToolUse" :tool_name "Bash" :tool_input {:command "python3 edit.py"}} %)]
+    (testing "a file over 0.2.0–0.7.0's limit of 400 KB is followed"
+      (is (not (str/includes? (:out (hook dir {:hook_event_name "SessionStart"})) "too large")))
+      (edit! "(defn answer [] 42)" "(defn answer [] (inc 41)")
+      (is (str/includes? (:out (bash nil)) "src/demo/big.clj: Unbalanced delimiters were fixed")
+          "a shell command's change is checked")
+      (edit! "(defn answer [] (inc 41))" "(defn answer [] (inc 42))")
+      (is (= "" (:out (bash nil))))
+      (is (str/includes? (str (get-in (hook dir {:hook_event_name "PostToolBatch"} {:extra {"FORMWORK_VERIFY" "batch"}})
+                                      [:json :hookSpecificOutput :additionalContext]))
+                         "answer-test")
+          "a change to it alone runs the tests")
+      (edit! "(defn answer [] (inc 42))" "(defn answer []\n        42)")
+      (is (str/includes? (:out (fw dir ["format"])) "src/demo/big.clj: formatted 1 form")
+          "formatting what changed in the session includes it"))
+    (testing "a file of 4 MB or more is not followed, and the user is told, once"
+      (spit (str (fs/path dir "src/demo/data.clj"))
+            (str "(ns demo.data)\n\n(def rows\n  [" (str/join " " (range 700000)) "])\n"))
+      (let [start (:out (hook dir {:hook_event_name "SessionStart"}))]
+        (is (str/includes? start "1 Clojure file is too large to follow (4 MB or more): src/demo/data.clj (4.8 MB)"))
+        (is (str/includes? start "a shell command's change is not noticed")))
+      (is (not (str/includes? (:out (hook dir {:hook_event_name "SessionStart"})) "too large")))
+      (is (str/includes? (:out (fw dir ["doctor"]))
+                         "Not followed, too large to follow (4 MB or more): src/demo/data.clj (4.8 MB); only an edit tool's change to it is checked")))))
+
 ;; ------------------------------------------------------------------ configuration
 
 (deftest configuration-precedence

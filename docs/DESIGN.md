@@ -1293,3 +1293,87 @@ Not covered:
 - macOS installs (macOS ran in CI only);
 - a container rebuilt for real: the folder setting was tried in fresh users' configurations and
   in the environment, which is what a rebuilt container leaves.
+
+## 14. 0.7.1
+
+0.7.1 raises the size of the files formwork follows from 400 KB to 4 MB, and names the files
+above it.
+
+### Why **[read]**
+
+The owner reported that formwork ignored large files in a production code base: several are
+over 400 KB, the largest 1.7 MB, and most of the owner's evaluation tasks touch one. The limit
+(`formwork.files/max-size`, 400,000 bytes) dates from 0.2.0, and the research prototype
+(0.1.0) had the same number, so every earlier release and evaluation round had it. Since 0.2.0
+the README had listed one of its effects, "a shell command's change is not noticed", and
+nothing told a user which files it applied to.
+
+### What the limit left out **[tested]**
+
+The limit applies in `formwork.files/scan`, the walk from which "what changed" is computed.
+Tried on 0.7.0, with a 420 KB namespace and a small one in a Babashka project:
+
+| | a file over the limit |
+|---|---|
+| an edit tool's change (`after-edit`) | checked: repaired, linted |
+| `clj_replace_form`, `clj_insert_form` | checked as an edit is: they run the same check on the file |
+| a shell command's change (`after-command`; also `clj_check` and the check before each tool of the MCP server) | not noticed |
+| Stop: does every changed file read? | not asked: an unreadable file did not hold the stop |
+| formatting at the end of a turn (`:batch`, `:finish`) | left out, even after an edit tool's change. `:edit` formats it, since it names the file |
+| automatic tests | a change to it alone did not start them; a run started by another change ran its code |
+| other files' calls into it | not checked (a wrong arity, an undefined var): its analysis reached clj-kondo's cache only when an edit tool changed it |
+| reload before `clj_eval` | reloaded: the REPL servers walk the sources themselves |
+
+### What a large file costs **[measured]**
+
+Milliseconds, one run each, the separate processes a hook starts, on generated namespaces of
+small functions (a Babashka project, Linux, the development container); the 3,989,961-byte file
+with the release's limit, the others with the limit lifted:
+
+| file | session start | shell command's change, with a repair | edit tool's change | formatting at the end of a turn |
+|---|---:|---:|---:|---:|
+| 1.7 MB | 1,789 | 13,730 | 8,329 | 1,451 |
+| 3,989,961 bytes | 4,257 | 33,939 | 21,029 | 3,119 |
+| 5 MB | 5,571 | 43,682 | 26,886 | 3,977 |
+| 10 MB | 13,665 | 101,538 | 66,874 | 9,208 |
+
+A shell command that changed nothing took about 100 ms at every size: only stamps are compared.
+Of an edit tool's change to the 1.7 MB file (about 7 s in the process): clj-kondo on the new
+text 1.8 s and on the text before 1.8 s, the nesting rule over the whole file 2.2 s, reading it
+0.25 s. A shell command's change adds the hashing, the repair and its second lint.
+
+### Decision **[judgment]**
+
+- **4 MB.** Ten times the old limit and more than twice the largest file reported; the slowest
+  path just under it, a shell command's change that needs a repair, took 34 s, within the 60 s
+  Claude Code gives a hook by default (Pi's extension waits 120 s). An edit tool's change to a
+  file of any size was already checked: in 0.7.0 one to a 10 MB file took 67 s.
+- **Still a limit.** Generated code and data dumps (`.edn` too) cost the same per MB when a
+  build command rewrites them.
+- **Named.** `formwork.files/oversized` walks the same tree. `doctor` lists the files, and the
+  session's start tells the user once per set of files (`[:oversized paths]` in `told.edn`), as
+  Claude Code's `systemMessage` and in Pi as a notification.
+- **No setting.** A configuration key makes a minor release (RELEASING.md); with the files above
+  the limit named, this fix did not need one.
+- **Not changed:** the check itself. Running the nesting rule on the changed forms only, and
+  keeping the lint of the text before, would make a large file's check cheaper; that is for a
+  later release.
+
+### Testing before release **[tested]**
+
+On Linux, as root and as unprivileged users, on the release tree:
+- unit tests: 118 tests, 831 assertions (two new: the limit splits `scan` from `oversized`,
+  and sizes for people);
+- end to end: 64 tests, 423 assertions (421 as root; one new, `large-files`: a 420 KB namespace whose change
+  by a shell command is repaired, whose change alone runs the tests, and which end-of-turn
+  formatting includes; a 4.8 MB file named once at the session's start and by `doctor`). With
+  0.7.0's limit the new test fails at each of these;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .`;
+- overhead (`test/perf/overhead.clj`, one run each of 0.7.0 and 0.7.1, warm medians): session
+  start 109 → 111, 148 → 152 and 701 → 729 ms (small, medium, large), `doctor` 124 → 126,
+  127 → 145 and 124 → 148 ms: the second walk, for the files above the limit. The edit hook is
+  unchanged; on a 5-file project of formwork's own sources, 0.7.0 and 0.7.1 alternating, 15
+  rounds: medians 353 and 346 ms **[measured]**.
