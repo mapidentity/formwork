@@ -22,14 +22,20 @@
     "target" "node_modules"})
 
 (def max-size
-  "Files above this size (bytes) are not followed: generated code, data dumps."
-  400000)
+  "Files of this size (bytes) or larger are not followed: generated code and data dumps. An edit
+   tool's change to one is still checked; a shell command's change to one is not noticed, and
+   formatting at the end of a turn, automatic verification and the analysis of other files'
+   calls into it leave it out (`oversized` names them for doctor and the session's start).
+   Checking a change of a large file costs up to about 8 s per MB (both texts linted, the
+   nesting rule over the whole file): a shell command's change to a file just under this size,
+   with a repair, took 34 s on a development machine, within a hook's 60 s."
+  4000000)
 
-(defn scan
-  "{relative-path [modified-millis size]} of the Clojure files under `root`."
-  [root]
-  (let [root-path (fs/path root)
-        acc (volatile! (transient {}))]
+(defn- walk
+  "Calls (visit relative-path size modified-millis) for each Clojure file under `root` the walk
+   reaches."
+  [root visit]
+  (let [root-path (fs/path root)]
     (when (fs/directory? root-path)
       (fs/walk-file-tree
        root-path
@@ -41,14 +47,39 @@
                            :skip-subtree
                            :continue))
         :visit-file (fn [f ^java.nio.file.attribute.BasicFileAttributes attrs]
-                      (when (and (.isRegularFile attrs)
-                                 (clojure-file? f)
-                                 (< (.size attrs) max-size))
-                        (vswap! acc assoc! (str/join "/" (map str (fs/relativize root-path f)))
-                                [(.toMillis (.lastModifiedTime attrs)) (.size attrs)]))
+                      (when (and (.isRegularFile attrs) (clojure-file? f))
+                        (visit (str/join "/" (map str (fs/relativize root-path f)))
+                               (.size attrs)
+                               (.toMillis (.lastModifiedTime attrs))))
                       :continue)
-        :visit-file-failed (fn [_ _] :continue)}))
+        :visit-file-failed (fn [_ _] :continue)}))))
+
+(defn scan
+  "{relative-path [modified-millis size]} of the Clojure files under `root` (smaller than
+   `max-size`)."
+  [root]
+  (let [acc (volatile! (transient {}))]
+    (walk root (fn [rel size modified]
+                 (when (< size max-size)
+                   (vswap! acc assoc! rel [modified size]))))
     (persistent! @acc)))
+
+(defn oversized
+  "[[relative-path size] ...] of the Clojure files under `root` that `scan` leaves out for their
+   size, largest first."
+  [root]
+  (let [acc (volatile! [])]
+    (walk root (fn [rel size _]
+                 (when (>= size max-size)
+                   (vswap! acc conj [rel size]))))
+    (vec (sort-by (fn [[rel size]] [(- size) rel]) @acc))))
+
+(defn describe-size
+  "A file size for people: 5.2 MB, 640 KB."
+  [bytes]
+  (if (>= bytes 1000000)
+    (str (str/replace (format "%.1f" (/ bytes 1e6)) #"\.0$" "") " MB")
+    (str (max 1 (Math/round (/ bytes 1e3))) " KB")))
 
 (defn stamp
   "[modified-millis size] of a file, or nil when it does not exist."

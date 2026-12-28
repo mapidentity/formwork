@@ -686,6 +686,13 @@ Common options: --project DIR (default: nearest project root above the current d
                   (str/join "\n" (installation-lines)) "\n\n"
                   "Status: inactive")})))
 
+(defn- large-files-text
+  "\"too large to follow (4 MB or more): a (5.2 MB), b (4.1 MB)\"."
+  [big]
+  (str "too large to follow (" (files/describe-size files/max-size) " or more): "
+       (str/join ", " (for [[rel size] (take 5 big)] (str rel " (" (files/describe-size size) ")")))
+       (when (> (count big) 5) (str " and " (- (count big) 5) " more"))))
+
 (defn- doctor-project [opts]
   (let [root (project-root opts)
         {:keys [inventory config runtime] :as ctx} (project/context root opts)
@@ -784,6 +791,9 @@ Common options: --project DIR (default: nearest project root above the current d
                                       (name (config/value config :loop/stop)) ")")
                                  "disabled")
                " (" (src :loop/enabled) ")")]
+         (when-let [big (seq (files/oversized root))]
+           [(str "  Not followed, " (large-files-text big) "; only an edit tool's change to "
+                 (if (= 1 (count big)) "it" "one") " is checked")])
          ((loop-fn 'doctor-lines) root)
          ;; files and the operating system's tables only: doctor connects to nothing
          ;; formwork.attach is loaded only where attached evaluation is used (the same file as
@@ -1074,6 +1084,12 @@ Common options: --project DIR (default: nearest project root above the current d
                    [[[:untrusted-format (str file) (files/sha1 (slurp (str file)))]
                      (str "formwork: " (rel root file) " names a formatter program (" (pr-str {:format {:executable value}})
                           "); that needs your consent: `formwork trust`. Until then it is ignored.")]])
+                 (when-let [big (seq (files/oversized root))]
+                   [[[:oversized (mapv first big)]
+                     (let [one? (= 1 (count big))]
+                       (str "formwork: " (count big) " Clojure file" (if one? " is " "s are ") (large-files-text big)
+                            ". An edit tool's change to " (if one? "it" "one") " is checked; a shell command's change is not noticed, "
+                            "and formatting at the end of a turn and automatic tests leave " (if one? "it" "them") " out."))]])
                  (let [inst (project/formatter-installation root config)]
                    (when (and (not= :off (config/value config :format/auto)) (#{:executable :library} (:kind inst))
                               (not (fmt/installed? inst)))

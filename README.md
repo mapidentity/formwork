@@ -334,8 +334,11 @@ Limits that apply everywhere:
   for them, but have not been run here.
 - **ClojureScript**: repair, diagnostics and formatting, with tests only through the project's
   command.
-- **Large files.** Files over 400 KB are left out of the snapshot: an edit tool's change to one
-  is still checked, but a shell command's change is not noticed.
+- **Large files.** Files of 4 MB or more (before 0.7.1: 400 KB) are not followed: an edit
+  tool's change to one is still checked, but a shell command's change is not noticed, and
+  formatting at the end of a turn, automatic tests and other files' calls into it leave it out.
+  `formwork doctor` names them, and the session's start says so once. Checking a change to a
+  file of several MB takes seconds.
 - **Shared directories.** Two sessions in the *same* directory share formwork's state. Use a
   git worktree per session.
 - **Environment.** Test commands inherit the harness's environment, credentials included, as
