@@ -1377,3 +1377,44 @@ On Linux, as root and as unprivileged users, on the release tree:
   127 → 145 and 124 → 148 ms: the second walk, for the files above the limit. The edit hook is
   unchanged; on a 5-file project of formwork's own sources, 0.7.0 and 0.7.1 alternating, 15
   rounds: medians 353 and 346 ms **[measured]**.
+
+### Release testing (0.7.1) **[tested]**
+
+Released on 2026-12-28: tag `v0.7.1` (tag object 72960a1) names 44d0bee, the merge of
+`release-0.7.1` into `main`, whose tree is the release branch's.
+- CI passed on Linux, macOS and the Pi job: unit 118 tests, 831 assertions; the reporting
+  library 16/84 twice, with its dependency checks:
+  - the release commit, 5d39f68: run 52339995502;
+  - `main` after the merge, 44d0bee: run 52342234219 (its macOS job waited 10 minutes for a
+    runner);
+  - the tag: run 52345394742 passed on Linux and the Pi job; its macOS job got no runner ("The
+    job was not acquired by Runner of type hosted even after multiple attempts", with GitHub's
+    capacity notice for macOS arm64) and was cancelled without a step. The tag's commit has
+    passed on macOS in 52342234219; re-running that job needs the owner's GitHub login.
+
+From GitHub, each as an unprivileged user with a 0.7.0 install, on Linux, in a Babashka
+project with a 450 KB namespace and a 4.4 MB data file:
+- **Pi 1.9.1:**
+  - an unpinned project install moved from 65d7f86 to 44d0bee with `pi update --extensions
+    --approve`;
+  - a user install pinned `@v0.7.0` stayed under `pi update --extensions`, and `pi install
+    …@v0.7.1` replaced its entry;
+  - with no model configured, `pi --mode rpc`: the session's start notified "formwork: 1
+    Clojure file is too large to follow (4 MB or more): src/demo/data.clj (4.4 MB). …";
+    `/formwork version` gave `formwork 0.7.1`, and `/formwork` named the data file under "Not
+    followed". The installed copy repaired a delimiter that a script had dropped from the
+    namespace (`after-command`).
+- **Claude Code 2.1.346:**
+  - a pinned `#v0.7.0` install stayed at 0.7.0 under `claude plugin marketplace update` and
+    `claude plugin update`;
+  - removing the marketplace, adding it at `#v0.7.1` and installing gave 0.7.1;
+  - the installed copy's hooks: SessionStart returned the notice as `systemMessage`, and a
+    `Bash` PostToolUse after a script's change to the namespace returned the repair as
+    additional context; `doctor` named the data file.
+- **The command line:** a clone pinned at `v0.7.0` was moved to `main` and updated with `git
+  pull` (65d7f86 to 44d0bee), then pinned with `git checkout v0.7.1`; `formwork` on the `PATH`
+  was that installation, watched the namespace but not the data file, and repaired the
+  namespace after a script's change.
+
+The earlier tags are unchanged. formwork-report changed only its version string, so its
+coordinate stays `v0.5.0`.
