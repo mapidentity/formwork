@@ -4,6 +4,45 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.7.1 — 2026-12-28
+
+Large namespaces are followed: the size limit is 4 MB instead of 400 KB, and the files above it
+are named.
+
+### Fixed
+
+- **A Clojure file of 400 KB or more was left out of most of what formwork does**, since 0.2.0.
+  Only an edit tool's change to it was checked. **[tested]**
+  - A shell command's change to it (`sed`, a script) was not noticed, so it was neither repaired
+    nor linted, and a stop with it unreadable was not held.
+  - Formatting at the end of a turn left it out, and a change to it alone did not start the
+    automatic tests.
+  - Other files' calls into it were not checked against it (a wrong number of arguments, a
+    function it does not define): its analysis never reached clj-kondo's cache at session start.
+
+  The limit was meant for generated code and data dumps, but a project's central namespace can
+  be larger, and nothing said a file was left out. The limit is now 4 MB, and files at or above
+  it are named: by `formwork doctor`, and once in a notice at the session's start.
+
+### Changed for existing users
+
+- Files from 400 KB to 4 MB are checked after a shell command changes them, formatted at the end
+  of a turn when formatting is on, start the automatic tests when they change, and are analysed
+  at session start. Checking a change to a large file takes time: up to about 8 s per MB on a
+  development machine, 34 s for a shell command's change to a file just under 4 MB that needed a
+  repair. An edit tool's change to such a file took as long before. **[measured]**
+- The session's start can show a new notice, once for the same set of files, naming the Clojure
+  files of 4 MB or more.
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+- A file of 4 MB or more is still followed only through an edit tool's change to it.
+- Checking a change to a file of several MB takes seconds, tens of seconds near the limit, in the
+  hook that runs after the tool.
+- Those of [0.7.0](docs/releases/v0.7.0.md#known-limitations) still apply.
+
 ## 0.7.0 — 2026-12-28
 
 Trust that survives a rebuilt container: folders you trust in your own configuration.

@@ -199,7 +199,7 @@ formwork's hooks carry it into the agent's turn. What 0.4.0 does:
 
 It is in your development alias only; your application and its production classpath never
 see it. It is a git dependency at formwork's release tag, with no package of its own. 0.5.1,
-0.5.2, 0.6.0 and 0.7.0 changed only its version string, so its coordinate stays `v0.5.0`:
+0.5.2, 0.6.0, 0.7.0 and 0.7.1 changed only its version string, so its coordinate stays `v0.5.0`:
 
 ```clojure
 ;; deps.edn
