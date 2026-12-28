@@ -604,7 +604,7 @@
   (let [inv {:formwork-config {:file "x/.formwork.edn"
                                :config {:tools ["eval" "attached-eval"] :attach {:hours 9999 :sessions :all}
                                         :loop {:enabled true :follow-restarts true}}}}]
-    (with-redefs [config/trusted? (constantly true)]
+    (with-redefs [config/trust-of (constantly {:by :folder :folder :all :source :invocation :variable "FORMWORK_TRUST"})]
       (is (= #{:eval} (config/value (config/resolve-config inv {}) :tools)) "not even when trusted")))
   (with-fake echo
     (fn [srv]

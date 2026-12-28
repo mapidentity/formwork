@@ -121,9 +121,30 @@ repository cannot switch it on for you. The same holds for a formatter program n
 - **Your own choice**: `FORMWORK_VERIFY=batch`, or `{:verify {:auto :batch}}` in your user
   configuration (and `FORMWORK_FORMAT_EXECUTABLE`, or `:format {:executable …}` there). This
   works anywhere, without trust.
+- **Folders you trust** (since 0.7.0): every `.formwork.edn` inside them is trusted, at any
+  content, without `formwork trust`. Set them in your user configuration:
 
-Trust is recorded in `$XDG_CONFIG_HOME/formwork/trusted.edn`. [SECURITY.md](../SECURITY.md)
-lists everything that runs project code, and when.
+  ```clojure
+  ;; ~/.config/formwork/config.edn
+  {:trust {:projects ["/workspace" "~/src"]}}   ; or {:trust {:projects :all}}
+  ```
+
+  or in the environment: `FORMWORK_TRUST=/workspace:/home/me/src` (folders separated by `:`),
+  `FORMWORK_TRUST=all`, or `FORMWORK_TRUST=none`. The variable replaces the configuration's
+  list. A folder must be an absolute path (`~/` is your home directory); `formwork doctor`
+  lists the folders and names the entries it ignored. A folder covers everything below it,
+  through links too.
+
+`formwork trust` is recorded in `$XDG_CONFIG_HOME/formwork/trusted.edn`, by the file's path and
+content. That record is lost when the configuration folder is (a rebuilt container, a fresh
+cloud session), and a new worktree is a new path. Trusted folders depend on neither, so use
+them where that happens. They trust **everything you clone or download into them**: a
+repository there can switch on automatic test runs and name a formatter program, as if you had
+trusted it. Name only folders whose repositories you would trust one by one.
+
+A repository cannot trust itself: formwork ignores `:trust` in `.formwork.edn` (doctor says
+so). `formwork doctor` and `formwork config` show what trusted a setting ("trusted by").
+[SECURITY.md](../SECURITY.md) lists everything that runs project code, and when.
 
 ## Formatting
 
@@ -263,6 +284,7 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 | variable | effect |
 |---|---|
 | `FORMWORK_VERIFY` | `off`, `batch`, `each` |
+| `FORMWORK_TRUST` | folders (separated by `:`) whose `.formwork.edn` is trusted at any content, `all`, or `none`; replaces `:trust` in your configuration |
 | `FORMWORK_FORMAT_AUTO` | `off`, `edit`, `batch`, `finish` |
 | `FORMWORK_FORMATTER` | `cljfmt`, `zprint`, `none` |
 | `FORMWORK_FORMAT_EXECUTABLE` | the formatter's program (a command), or `none`: a library formats |
@@ -282,6 +304,7 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 ```
 formwork doctor | config | setup | version
 formwork trust [--remove]           let this project's .formwork.edn switch on automatic verification
+                                    (or trust folders: :trust in your config.edn, FORMWORK_TRUST)
 formwork after-edit FILE            check one changed file: repair, new diagnostics
                                     (--before OLDFILE: its text before the edit; - for stdin;
                                     --session ID: the agent session, for the live loop)

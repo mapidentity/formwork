@@ -286,7 +286,7 @@
       (is (nil? (:json (hook dir {:hook_event_name "PostToolBatch"}))) "no test run"))
     (testing "trusted: followed"
       (is (str/includes? (:out (fw dir ["trust"])) "Trusted"))
-      (is (= {:value "batch" :source "formwork"} (dissoc (:verify/auto (settings dir)) :file)))
+      (is (= {:value "batch" :source "formwork" :trusted-by "`formwork trust`"} (dissoc (:verify/auto (settings dir)) :file)))
       (is (str/includes? (get-in (hook dir {:hook_event_name "PostToolBatch"}) [:json :hookSpecificOutput :additionalContext])
                          "Tests were run automatically")))
     (testing "a changed file needs trusting again"

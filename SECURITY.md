@@ -16,9 +16,9 @@ public issue.
 |---|---|---|---|
 | delimiter repair, nesting note | on | no: formwork's own reader and lexer | — |
 | diagnostics | on | clj-kondo runs the project's `.clj-kondo` hooks, in clj-kondo's interpreter: no file, process or environment access (checked with clj-kondo 2026.12.07) | the same as any editor with clj-kondo or clojure-lsp |
-| formatting (`formwork format`, `:format {:auto …}`) and the formatter's layout for nesting notes | off (nesting notes: on) | no, unless you allow it: the installation is formwork's own cljfmt or zprint library, a version the project declares (loaded inside formwork only after your `formwork setup`, see below), or the formatter's program (on your `PATH`, or named with `:format {:executable …}`), run in a private directory. The configuration is read as data: `.cljfmt.clj` with `#=` evaluation off and passed to a program only as formwork's copy; zprint options with a list or symbol are refused, as the program's command line would evaluate them | you, or the project's `.formwork.edn` (formatting only rewrites layout, and checks that it did); a program named there: **you**, with `formwork trust` |
+| formatting (`formwork format`, `:format {:auto …}`) and the formatter's layout for nesting notes | off (nesting notes: on) | no, unless you allow it: the installation is formwork's own cljfmt or zprint library, a version the project declares (loaded inside formwork only after your `formwork setup`, see below), or the formatter's program (on your `PATH`, or named with `:format {:executable …}`), run in a private directory. The configuration is read as data: `.cljfmt.clj` with `#=` evaluation off and passed to a program only as formwork's copy; zprint options with a list or symbol are refused, as the program's command line would evaluate them | you, or the project's `.formwork.edn` (formatting only rewrites layout, and checks that it did); a program named there: **you**, with `formwork trust` or a trusted folder |
 | `formwork format --project-command` | on request | **yes**: the project's own formatting command | you, each time |
-| automatic verification (`:verify {:auto …}`) | off | **yes**: the project's test command, from hooks, without a prompt from the harness | **you**: an option, `FORMWORK_VERIFY`, your user configuration, or `formwork trust` for the project's `.formwork.edn` (that file's content; a change needs trusting again) |
+| automatic verification (`:verify {:auto …}`) | off | **yes**: the project's test command, from hooks, without a prompt from the harness | **you**: an option, `FORMWORK_VERIFY`, your user configuration, or `formwork trust` for the project's `.formwork.edn` (that file's content; a change needs trusting again), or a folder you trust (`:trust` in your user configuration, `FORMWORK_TRUST`: every `.formwork.edn` in it, at any content) |
 | `formwork verify`, `formwork test`, `clj_test` | on request | **yes**: the project's test command or test runner | the caller: you, or the agent through a tool the harness lets it use |
 | `formwork eval`, `clj_eval` (REPL) | off | **yes**: any code, in a long-lived project process | opt-in tool (`:tools`); then the agent |
 | `formwork snapshot --deps`, REPL start | on request | **yes** for Leiningen (`project.clj` is a program) and for dependency resolution (`clojure -Spath`, `bb`), which may download | the caller |
@@ -35,7 +35,13 @@ commands found in documentation.
 
 Hooks and extensions run outside the harness's per-tool permission prompts. That is why nothing
 that executes project code runs from a hook unless you switched it on (or trusted the project's
-request): a cloned repository cannot make your agent's hooks run its commands. When the agent
+request): a cloned repository cannot make your agent's hooks run its commands. A repository
+cannot trust itself either: formwork reads `:trust` only from your own configuration and
+`FORMWORK_TRUST`. A folder you trust there is the exception you choose: a repository you clone
+into it is trusted as if you had run `formwork trust` in it, and stays trusted when its
+`.formwork.edn` changes. `FORMWORK_TRUST`, like `FORMWORK_VERIFY` and every other `FORMWORK_*`
+variable, counts as yours wherever it is set, including by a harness that lets a project set
+environment variables for its hooks. When the agent
 itself calls `formwork verify` or `formwork test` through its shell tool, the harness's own
 permission rules apply as for any other command. The Claude Code commands `/formwork:trust` and
 `/formwork:setup` can only be started by you; the model cannot invoke them.

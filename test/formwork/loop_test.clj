@@ -109,7 +109,11 @@
         (spit (str seg) " :runtime \"x\"}\n" :append true)
         (is (= 2 (count (loop/events h (constantly true)))) "still foreign: its :runtime differs")))
     (testing "a header of an unknown version is skipped and counted"
-      (spit (str (fs/path (loop/dir) "r1111111111111111.runtime.edn")) (pr-str {:v 2 :runtime "r1111111111111111" :root root}))
+      (let [f (fs/path (loop/dir) "r1111111111111111.runtime.edn")]
+        (spit (str f) (pr-str {:v 2 :runtime "r1111111111111111" :root root}))
+        ;; private, as the library writes it: under a umask such as 0002 the file would be
+        ;; group-writable, and readers skip it for that before they look at its version
+        (fs/set-posix-file-permissions f "rw-------"))
       (is (= 1 (count (loop/runtimes root))))
       (is (some #(str/includes? % "newer protocol version") (loop/doctor-lines root))))))
 

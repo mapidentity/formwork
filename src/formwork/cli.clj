@@ -90,7 +90,8 @@ Project and setup
   formwork doctor                                  what formwork found and what it will do, with sources
   formwork config [--json]                         the effective settings, each with its source
   formwork trust [--remove]                        let this project's .formwork.edn switch on automatic
-                                                    verification (it runs the project's test command)
+                                                    verification (it runs the project's test command);
+                                                    or trust folders: :trust in your config.edn, FORMWORK_TRUST
   formwork version                                 the installed version
   formwork setup                                   the only command that downloads: clj-kondo (Babashka's
                                                     pod registry) when there is none, and the formatter
@@ -613,13 +614,14 @@ Common options: --project DIR (default: nearest project root above the current d
   "The settings of a context with their sources, for doctor and config."
   [{:keys [config]}]
   (into (sorted-map)
-        (for [[k {:keys [value source file]}] config]
+        (for [[k {:keys [value source file trusted-by]}] config]
           [(str (when (namespace k) (str (namespace k) "/")) (name k))
            (cond-> {:value (cond (set? value) (vec (sort value))
                                  (keyword? value) (name value)
                                  :else value)
                     :source (name source)}
-             file (assoc :file file))])))
+             file (assoc :file file)
+             trusted-by (assoc :trusted-by (config/describe-trust trusted-by)))])))
 
 (defn- formatter-status
   "{:formatter :installation :available? :why :config :command :source} for a context."
@@ -688,8 +690,12 @@ Common options: --project DIR (default: nearest project root above the current d
   (let [root (project-root opts)
         {:keys [inventory config runtime] :as ctx} (project/context root opts)
         rel (fn [p] (when p (let [r (str (fs/relativize root p))] (if (str/starts-with? r "..") (str p) r))))
-        src (fn [k] (let [{:keys [source file]} (get config k)]
-                      (str (name source) (when file (str " (" (rel file) ")")))))
+        src (fn [k] (let [{:keys [source file trusted-by]} (get config k)]
+                      (str (name source) (when file (str " (" (rel file)
+                                                         (when trusted-by (str "; trusted by " (config/describe-trust trusted-by)))
+                                                         ")")))))
+        project-file (get-in inventory [:formwork-config :file])
+        trust-setting (config/trust-setting)
         kondo-found (kondo/locate)
         kondo-dir (get-in inventory [:kondo :config-dir])
         f (formatter-status ctx)
@@ -753,8 +759,21 @@ Common options: --project DIR (default: nearest project root above the current d
                " (" (src :verify/auto) ")"
                (when-let [{:keys [value file]} (get-in config [:verify/auto :untrusted])]
                  (str "\n    " (rel file) " asks for " (pr-str {:verify {:auto value}})
-                      ", which runs the project's test command automatically: `formwork trust` allows it")))
-          (str "  Execution safeguards: " (case (:id runtime)
+                      ", which runs the project's test command automatically: `formwork trust` allows it")))]
+         (when trust-setting
+           [(str "  Trusted folders: " (let [folders (:folders trust-setting)]
+                                         (cond (= :all folders) "all projects"
+                                               (seq folders) (str/join ", " folders)
+                                               :else "none"))
+                 " (" (if (= :invocation (:source trust-setting)) (:variable trust-setting) (:file trust-setting)) ")"
+                 (when (seq (:ignored trust-setting))
+                   (str "; ignored, not absolute paths: " (str/join ", " (map pr-str (:ignored trust-setting))))))])
+         (when-let [t (config/trust-of project-file)]
+           [(str "  Trust: " (rel project-file) " is trusted by " (config/describe-trust t))])
+         (when (and (map? (get-in inventory [:formwork-config :config]))
+                    (contains? (get-in inventory [:formwork-config :config]) :trust))
+           [(str "  " (rel project-file) " sets :trust, which is ignored there: only your own configuration or FORMWORK_TRUST trusts a project")])
+         [(str "  Execution safeguards: " (case (:id runtime)
                                             :jvm "enabled (deadline, stall report, bounded printing) for formwork's runs and `clojure -M:test`"
                                             :bb "enabled (deadline, bounded printing)"
                                             :lein "deadline only (no guard inside Leiningen's JVM)"
@@ -805,8 +824,9 @@ Common options: --project DIR (default: nearest project root above the current d
                 (mapv #(rel root %) (project/modules-below root)))
      :runtime (name (get-in ctx [:runtime :id]))
      :settings (effective ctx)
-     :text (str/join "\n" (for [[k {:keys [value source file]}] (effective ctx)]
-                             (str k " = " (pr-str value) "   (" source (when file (str ": " file)) ")")))}))
+     :text (str/join "\n" (for [[k {:keys [value source file trusted-by]}] (effective ctx)]
+                             (str k " = " (pr-str value) "   (" source (when file (str ": " file))
+                                  (when trusted-by (str "; trusted by " trusted-by)) ")")))}))
 
 (defn- installation-note
   "How `formwork format` names an installation after the formatter; nil for formwork's own
@@ -972,12 +992,19 @@ Common options: --project DIR (default: nearest project root above the current d
       {:status :ok :text (str "There is no .formwork.edn for " root ": nothing to trust.")}
       (:remove opts)
       (do (config/trust! file true)
-          {:status :ok :text (str "No longer trusted: " file)})
+          {:status :ok
+           :text (if-let [t (config/trust-of file)]
+                   (str "No longer trusted by `formwork trust`: " file "\n"
+                        "It is still trusted, at any content, by " (config/describe-trust t) ".")
+                   (str "No longer trusted: " file))})
       :else
       (do (config/trust! file)
           {:status :ok
            :text (str "Trusted: " file " as it is now (a change to it needs `formwork trust` again).
 "
+                      (when-let [t (config/trust-of file)]
+                        (when (= :folder (:by t))
+                          (str "It was already trusted, at any content, by " (config/describe-trust t) ".\n")))
                       "Its settings may now run the project's own commands automatically:
 "
                       (str/join "\n" (for [k (sort config/needs-trust)

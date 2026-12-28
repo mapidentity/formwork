@@ -4,6 +4,54 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.7.0 — 2026-12-28
+
+Trust that survives a rebuilt container: folders you trust in your own configuration.
+
+### Added
+
+- **Trusted folders.** A `.formwork.edn` that asks for something that runs project code
+  (automatic verification, a formatter program) needed `formwork trust` in each project. That
+  trust is recorded under `~/.config/formwork` by the file's path and content, so it was lost
+  with a rebuilt container or a fresh cloud session, and a new worktree needed it again. Now
+  your own configuration can trust folders: every `.formwork.edn` in them is trusted, at any
+  content, without `formwork trust`. **[tested]**
+
+  ```clojure
+  ;; ~/.config/formwork/config.edn
+  {:trust {:projects ["/workspace" "~/src"]}}   ; or {:trust {:projects :all}}
+  ```
+
+  - `FORMWORK_TRUST` sets the same, for environments without a lasting configuration folder:
+    folders separated by `:`, `all`, or `none`. It replaces the configuration's list.
+  - A folder must be an absolute path (`~/` is your home directory). It covers everything below
+    it, by path component (`/work` does not cover `/workspace`), through links too.
+  - `formwork doctor` lists the trusted folders and the entries it ignored, and says what
+    trusts the project's `.formwork.edn`. `formwork config` and its JSON show "trusted by" next
+    to each setting that needed it.
+  - `formwork trust` and `formwork trust --remove` say when a folder trusts the file anyway.
+  - **A repository cannot trust itself.** formwork ignores `:trust` in `.formwork.edn`, and
+    `doctor` says so. See [trust](docs/configuration.md#trust-who-may-switch-on-automatic-test-runs).
+
+### Changed for existing users
+
+- Nothing changes until you set `:trust` or `FORMWORK_TRUST`. `formwork trust` works as
+  before.
+- `formwork config --json` gives a `trusted-by` field for a setting from `.formwork.edn` that
+  needed trust.
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+- A trusted folder trusts everything you clone or download into it: a repository there can
+  switch on automatic test runs and name a formatter program, and stays trusted when its
+  `.formwork.edn` changes. Name only folders whose repositories you would trust one by one.
+- `FORMWORK_TRUST`, like every `FORMWORK_*` variable, counts as your own choice wherever it is
+  set, including by a harness that lets a project set environment variables for its hooks.
+  **[judgment]**
+- Those of [0.6.0](docs/releases/v0.6.0.md#known-limitations) still apply.
+
 ## 0.6.0 — 2026-12-20
 
 formwork formats with the project's own formatter installation, and "new" means new since the

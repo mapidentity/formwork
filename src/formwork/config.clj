@@ -15,10 +15,15 @@
    it (`needs-trust`: automatic verification, a formatter program) takes effect from
    .formwork.edn only when the
    user trusts that file (`formwork trust`, recorded with the file's content in
-   $XDG_CONFIG_HOME/formwork/trusted.edn: a changed file needs trusting again). A cloned
-   repository cannot switch on automatic execution of its own commands; the user can, with an
-   option, an environment variable or the user configuration. Lint rules stay in .clj-kondo/, formatting rules in the formatter's
-   own file; formwork never duplicates or overrides them.
+   $XDG_CONFIG_HOME/formwork/trusted.edn: a changed file needs trusting again), or when the
+   file lies in a folder the user trusts at any content: `:trust {:projects [\"/workspace\"]}`
+   (or `:all`) in the user configuration, or FORMWORK_TRUST (folders separated by `:`, `all`
+   or `none`), which replaces it. Neither depends on the file's path or content as trusted.edn
+   does, so it survives a rebuilt container and covers new worktrees. A cloned repository
+   cannot switch on automatic execution of its own commands, and cannot trust itself (`:trust`
+   is read only from the user's own configuration); the user can, with an option, an
+   environment variable or the user configuration. Lint rules stay in .clj-kondo/, formatting
+   rules in the formatter's own file; formwork never duplicates or overrides them.
 
    .formwork.edn (all keys optional):
      {:runtime :bb                          ; jvm | bb | lein | none | auto
@@ -87,11 +92,68 @@
   (let [f (trust-file)]
     (or (when (fs/regular-file? f) (try (edn/read-string (slurp f)) (catch Exception _ nil))) {})))
 
+(defn- trusted-folder
+  "A trusted folder as the user wrote it, as an absolute path: `~` is the home directory. nil for
+   anything else (a relative path would depend on where formwork runs)."
+  [x]
+  (when-let [s (some-> x str str/trim not-empty)]
+    (let [home (System/getProperty "user.home")
+          s (cond (= "~" s) home
+                  (str/starts-with? s "~/") (str (fs/path home (subs s 2)))
+                  :else s)]
+      (when (fs/absolute? s) s))))
+
+(defn trust-setting
+  "The folders in which the user trusts every .formwork.edn, at any content, or nil:
+   {:folders :all|[absolute path …] :ignored [entries that are not absolute paths] :source
+   :invocation|:user, :variable or :file}. FORMWORK_TRUST (`all`, `none`, or folders separated
+   by `:`) replaces `:trust {:projects …}` in the user configuration. Never read from a
+   project's .formwork.edn: a repository cannot trust itself."
+  []
+  (let [folders (fn [entries]
+                  (let [entries (vec (remove #(str/blank? (str %)) entries))]
+                    {:folders (vec (keep trusted-folder entries))
+                     :ignored (vec (remove trusted-folder entries))}))]
+    (if-let [env (some-> (System/getenv "FORMWORK_TRUST") str/trim not-empty)]
+      (merge {:source :invocation :variable "FORMWORK_TRUST"}
+             (case (str/lower-case env)
+               "all" {:folders :all :ignored []}
+               ("none" "off") {:folders [] :ignored []}
+               (folders (str/split env (re-pattern (java.util.regex.Pattern/quote java.io.File/pathSeparator))))))
+      (let [p (get-in (read-user-config) [:trust :projects])]
+        (when (some? p)
+          (merge {:source :user :file (user-config-file)}
+                 (cond (#{:all "all"} p) {:folders :all :ignored []}
+                       (coll? p) (folders p)
+                       :else (folders [p]))))))))
+
+(defn trust-of
+  "Why the user trusts this .formwork.edn as it is now, or nil:
+   {:by :folder :folder f-or-:all :source … :variable|:file …} (`trust-setting`), or
+   {:by :command} (`formwork trust`, for this content at this path)."
+  [file]
+  (when (and file (fs/regular-file? file))
+    (let [canon (fs/canonicalize file)]
+      (or (when-let [{:keys [folders] :as t} (trust-setting)]
+            (when-let [f (if (= :all folders)
+                           :all
+                           (first (filter #(fs/starts-with? canon (fs/canonicalize %)) folders)))]
+              (-> t (dissoc :folders :ignored) (assoc :by :folder :folder f))))
+          (when (= (get (read-trust) (str canon)) (files/sha1 (slurp (str file))))
+            {:by :command})))))
+
 (defn trusted?
   "Does the user trust this .formwork.edn, as it is now?"
   [file]
-  (boolean (and file (fs/regular-file? file)
-                (= (get (read-trust) (str (fs/canonicalize file))) (files/sha1 (slurp (str file)))))))
+  (boolean (trust-of file)))
+
+(defn describe-trust
+  "A `trust-of` result in words, for doctor, config and trust."
+  [{:keys [by folder source variable file]}]
+  (if (= :command by)
+    "`formwork trust`"
+    (str (if (= :invocation source) variable (str ":trust in " file))
+         ", " (if (= :all folder) "all projects" (str "folder " folder)))))
 
 (defn trust!
   "Records (or with `remove?` forgets) the user's trust in `file` as it is now."
@@ -191,20 +253,22 @@
 (defn resolve-config
   "{setting {:value v :source s}} for the project inventory `inv` (formwork.discovery) and the
    invocation options `opts`. :source is one of invocation, formwork (with :file), project,
-   user, default."
+   user, default. A value from .formwork.edn that runs project code carries :trusted-by
+   (`trust-of`)."
   [inv opts]
   (let [project-file (get-in inv [:formwork-config :file])
         ;; a repository cannot switch on attached evaluation for its users (docs/attach.md)
         from-project-file (let [m (from-file (get-in inv [:formwork-config :config]))]
                             (cond-> m (contains? m :tools) (update :tools disj :attached-eval)))
-        trusted (delay (trusted? project-file))
+        trust (delay (trust-of project-file))
         layers [[:invocation (from-invocation opts) nil]
                 [:formwork from-project-file project-file]
                 [:project (from-project inv) nil]
                 [:user (from-file (read-user-config)) (user-config-file)]
                 [:default defaults nil]]
         ;; .formwork.edn asks for automatic execution, and the user has not trusted it
-        untrusted? (fn [k source m] (and (= :formwork source) (needs-trust k) (runs-code? k (get m k)) (not @trusted)))
+        asks-trust? (fn [k source m] (and (= :formwork source) (needs-trust k) (runs-code? k (get m k))))
+        untrusted? (fn [k source m] (and (asks-trust? k source m) (not @trust)))
         ks (distinct (concat (keys defaults) [:test/command :format/command :format/executable]))]
     (into {}
           (for [k ks
@@ -216,6 +280,7 @@
                 :when (or source refused)]
             [k (cond-> (if source {:value (get m k) :source source} {:value nil :source :default})
                  file (assoc :file file)
+                 (and source (asks-trust? k source m)) (assoc :trusted-by @trust)
                  (and refused (= :formwork (first refused)) (= refused (first candidates)))
                  (assoc :untrusted {:value (get from-project-file k) :file project-file}))]))))
 
