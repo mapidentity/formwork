@@ -1180,3 +1180,67 @@ Not covered:
 - harness sessions with a model, in either harness;
 - macOS and Windows installs (macOS ran in CI only), and real formatter programs on macOS;
 - formwork-report from GitHub with empty caches: its code is the same as 0.5.0's.
+
+## 13. 0.7.0
+
+0.7.0 lets the user's own configuration trust folders, so that a project's request for
+automatic execution is followed without `formwork trust` in each project.
+
+### Why **[read]**
+
+The owner asked for the settings that need trust to be readable from a setting instead,
+because `formwork trust` is in effect bound to a session. It is recorded in
+`$XDG_CONFIG_HOME/formwork/trusted.edn` by the file's canonical path and content:
+- in a development container only the mounted project folder (and the harness's own
+  configuration volume) outlive a rebuild, so the record goes with the container; this
+  repository's own container mounts `/workspace` and `/root/.claude`, not `~/.config`;
+- a fresh cloud session starts without it;
+- a new worktree is a new path.
+
+### Decision **[judgment]**
+
+Three places were offered to the owner, who chose the first:
+1. **Folders in the user's own configuration**, `{:trust {:projects [...]}}` or `:all`, with
+   `FORMWORK_TRUST` for environments whose configuration folder does not last.
+2. A project file that git does not track (`.formwork.local.edn`): a clone cannot deliver it.
+   Not built.
+3. `.formwork.edn` declaring its own trust. Not built: any cloned repository could then run its
+   test command or a formatter program from the hooks without a prompt, which SECURITY.md has
+   ruled out since 0.2.0.
+
+How it works:
+- A trusted folder trusts every `.formwork.edn` below it at any content: neither the path
+  record nor the content hash applies, which is what makes it survive. The documentation says
+  in each place what that costs: everything cloned or downloaded there is trusted.
+- Folders are absolute paths (`~/` expanded). A relative entry would depend on where formwork
+  runs; it is ignored and `doctor` names it. Matching is by path component, on canonical paths,
+  so `/work` does not cover `/workspace` and a link to the folder works.
+- `FORMWORK_TRUST` replaces the configuration's list (`none` empties it), as every invocation
+  setting replaces the user's.
+- `:trust` is read only from the user's configuration and the variable. In `.formwork.edn` it
+  is ignored, and `doctor` says so, so a repository that tries is visible.
+- Where a value from `.formwork.edn` needed trust, `config` and `doctor` show what trusted it
+  ("trusted by"), and `formwork trust` / `--remove` say when a folder trusts the file anyway.
+- Attached evaluation is untouched: `.formwork.edn` cannot switch it on, trusted or not, and
+  nothing in configuration grants or admits (the attach test now stubs the new `trust-of`).
+
+### Testing before release **[tested]**
+
+On Linux, as unprivileged users, on the release tree:
+- unit tests: 116 tests, 828 assertions (two new: the folder setting and `trust-of`);
+- end to end: 63 tests, 414 assertions (one new, `trusted-folders`: the variable, the user
+  configuration, `none` replacing it, component matching, a link, a relative entry, the hooks
+  running tests under `:all`, `formwork trust` and `--remove`, and a `.formwork.edn` that
+  tries to trust itself);
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .` (Claude Code 2.1.346);
+- the edit hook on overhead.clj's small project, 0.6.0 and 0.7.0 alternating, 15 rounds:
+  median 178 ms on both **[measured]**. The trust check runs only when `.formwork.edn` asks for
+  something that needs it.
+
+One unit test failed for the unprivileged user, and on 0.6.0's tree too: under its umask
+(0002) the test's hand-written runtime header was group-writable, so the loop's reader skipped
+it before reading its version. The product rule is right; the test now writes the file 0600, as
+the library does (6827d41).
