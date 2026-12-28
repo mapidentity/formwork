@@ -171,7 +171,7 @@ All off by default, because the research found no benefit for them, or did not m
 
 | | switch on with | status |
 |---|---|---|
-| **Automatic verification**: the project's tests after the last change of a turn; one line when all pass, otherwise what is newly failing | `FORMWORK_VERIFY=batch`, your user configuration, or a project's `.formwork.edn` that you trust (`formwork trust`) | supported |
+| **Automatic verification**: the project's tests after the last change of a turn; one line when all pass, otherwise what is newly failing | `FORMWORK_VERIFY=batch`, your user configuration, or a project's `.formwork.edn` that you trust (`formwork trust`, or a trusted folder) | supported |
 | **Automatic formatting** of changed forms | `{:format {:auto :finish}}` (or `:edit`, `:batch`) | supported; its effect on agents is unmeasured |
 | `clj_eval`, `clj_test`: a persistent project REPL with safe reload; tests in a fresh process | `{:tools #{:eval :test}}` | supported |
 | `clj_outline`, `clj_replace_form`, `clj_insert_form`: read and edit by top-level form | `{:tools #{:outline :replace-form :insert-form}}` | experimental |
@@ -283,6 +283,12 @@ None is needed. To change what formwork found, the first of these that sets it w
  :format {:formatter :zprint}}
 ```
 
+`formwork trust` is kept per project path and file content, outside the project. Where that
+is lost (a rebuilt container, a fresh worktree), trust the folders your projects live in, in
+your own configuration: `{:trust {:projects ["/workspace"]}}`, or `FORMWORK_TRUST=/workspace`.
+Every `.formwork.edn` in them is then trusted, whatever it says, so name only folders whose
+repositories you would trust.
+
 Everything else (keys, precedence, trust, formatting, verification, monorepos, environment
 variables, the full command line, state files) is in
 [docs/configuration.md](docs/configuration.md). [SECURITY.md](SECURITY.md) lists what runs
@@ -300,7 +306,7 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 | doctor: `Status: inactive` | no project file above this directory, and no projects below it in this repository: formwork checks only the Clojure files an agent edits here |
 | `formwork test`: needs the Clojure CLI and a JDK | a JVM project on a machine without Java: install them, or set a test command that works here |
 | the wrong test command | `{:test {:command [...]}}` in `.formwork.edn`; doctor shows where the current one comes from |
-| `.formwork.edn` asks for automatic verification, and nothing runs | it waits for your consent: `formwork trust` |
+| `.formwork.edn` asks for automatic verification, and nothing runs | it waits for your consent: `formwork trust`, or trust the folder it is in (below) |
 | doctor: "Decided by rule" | the project leaves a choice open; settle it in `.formwork.edn` |
 | doctor: `formwork` on the PATH is "ANOTHER installation" | an old checkout or link comes first on your `PATH`. The agent's shell runs that one (the hooks run their own). Remove or replace it: [docs/migration.md](docs/migration.md) |
 | hooks time out | `formwork hook --batch-budget SECONDS`, or leave automatic verification off |

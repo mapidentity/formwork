@@ -494,13 +494,70 @@
       (is (= {:value "finish" :source "user"} (dissoc (:format/auto s) :file)) "the user beats the default")
       (is (= {:value [] :source "default"} (:tools s))))
     (fw dir ["trust"])
-    (is (= {:value "batch" :source "formwork"} (dissoc (:verify/auto (settings dir)) :file)) "a trusted .formwork.edn beats the user")
+    (is (= {:value "batch" :source "formwork" :trusted-by "`formwork trust`"} (dissoc (:verify/auto (settings dir)) :file))
+        "a trusted .formwork.edn beats the user")
     (is (= {:value "off" :source "invocation"} (:verify/auto (settings dir {:extra {"FORMWORK_VERIFY" "off"}})))
         "the invocation beats everything")
     (testing "lists may be written as sets, vectors or strings"
       (doseq [form ["#{:eval :test}" "[:eval :test]" "\"eval,test\""]]
         (spit (str (fs/path dir ".formwork.edn")) (str "{:tools " form "}\n"))
         (is (= #{"eval" "test"} (set (:value (:tools (settings dir))))) form)))))
+
+;; Trust that survives a rebuilt container or a new worktree: the user's own folders, at any
+;; content, never a repository's own say.
+(deftest trusted-folders
+  (let [root (str (:root *dirs*))
+        dir (project! "work/app" (assoc bb-project ".formwork.edn" "{:verify {:auto :batch} :format {:executable [\"tools/zprint\"]}}\n"))
+        user-config (fs/path root "config" "formwork" "config.edn")
+        user! (fn [m] (fs/create-dirs (fs/parent user-config)) (spit (str user-config) (pr-str m)))
+        verify (fn [& [trust]] (:verify/auto (settings dir (when trust {:extra {"FORMWORK_TRUST" trust}}))))]
+    (testing "untrusted: the next layer decides"
+      (is (= "off" (:value (verify)))))
+    (testing "FORMWORK_TRUST: a folder above the project, at any content"
+      (let [s (verify (str root "/work"))]
+        (is (= ["batch" "formwork"] [(:value s) (:source s)]))
+        (is (= (str "FORMWORK_TRUST, folder " root "/work") (:trusted-by s))))
+      (is (= ["tools/zprint"] (:value (:format/executable (settings dir {:extra {"FORMWORK_TRUST" (str root "/work")}}))))
+          "a formatter program too")
+      (spit (str (fs/path dir ".formwork.edn")) "{:verify {:auto :each}}\n")
+      (is (= "each" (:value (verify (str root "/work")))) "a changed file stays trusted")
+      (is (= "each" (:value (verify (str "/nowhere:" root "/work")))) "folders separated by :")
+      (is (= "each" (:value (verify "all")))))
+    (testing "a folder covers only what is inside it"
+      (is (= "off" (:value (verify (str root "/wor")))) "by path component, not by prefix")
+      (is (= "off" (:value (verify (str root "/elsewhere")))))
+      (is (= "off" (:value (verify "work"))) "a relative folder is ignored")
+      (is (str/includes? (:out (fw dir ["doctor"] {:extra {"FORMWORK_TRUST" (str root "/elsewhere:work")}}))
+                         (str "Trusted folders: " root "/elsewhere (FORMWORK_TRUST); ignored, not absolute paths: \"work\""))))
+    (testing "through a link to the folder"
+      (fs/create-sym-link (fs/path root "link") (fs/path root "work"))
+      (is (= "each" (:value (verify (str root "/link"))))))
+    (testing "the user configuration"
+      (user! {:trust {:projects [(str root "/work")]}})
+      (let [s (verify)]
+        (is (= "each" (:value s)))
+        (is (= (str ":trust in " user-config ", folder " root "/work") (:trusted-by s))))
+      (let [doctor (:out (fw dir ["doctor"]))]
+        (is (str/includes? doctor (str "Automatic verification: each (formwork (.formwork.edn; trusted by :trust in " user-config)))
+        (is (str/includes? doctor (str "Trusted folders: " root "/work (" user-config ")")))
+        (is (str/includes? doctor "Trust: .formwork.edn is trusted by :trust in")))
+      (is (= "off" (:value (verify "none"))) "FORMWORK_TRUST replaces it")
+      (user! {:trust {:projects :all}})
+      (is (= (str ":trust in " user-config ", all projects") (:trusted-by (verify))))
+      (testing "the hooks follow it"
+        (spit (str (fs/path dir ".formwork.edn")) "{:verify {:auto :batch}}\n")
+        (hook dir {:hook_event_name "SessionStart"})
+        (spit (str (fs/path dir "src/demo/core.clj")) "(ns demo.core)\n\n(defn add [a b]\n  (- a b))\n")
+        (is (str/includes? (get-in (hook dir {:hook_event_name "PostToolBatch"}) [:json :hookSpecificOutput :additionalContext])
+                           "Tests were run automatically")))
+      (testing "`formwork trust` says so"
+        (is (str/includes? (:out (fw dir ["trust"])) "It was already trusted, at any content, by :trust in"))
+        (is (str/includes? (:out (fw dir ["trust" "--remove"])) "It is still trusted, at any content, by :trust in"))))
+    (testing "a repository cannot trust itself"
+      (fs/delete user-config)
+      (spit (str (fs/path dir ".formwork.edn")) "{:verify {:auto :batch} :trust {:projects :all}}\n")
+      (is (= "off" (:value (verify))))
+      (is (str/includes? (:out (fw dir ["doctor"])) ".formwork.edn sets :trust, which is ignored there")))))
 
 (deftest discovery-cache-invalidation
   (let [dir (project! "cache" {"bb.edn" "{:paths [\"src\"]}\n"})]
