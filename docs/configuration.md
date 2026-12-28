@@ -92,7 +92,8 @@ formatter's own file. formwork never duplicates them.
  :runtime :auto                         ; :jvm | :lein | :bb | :none
  :loop   {:enabled true                 ; read what the project's processes report (experimental)
           :wait-ms 2000                 ; wait after an edit for the project's load, 0-10000
-          :stop :block}}                ; :block | :report | :off: a failed load at Stop
+          :stop :block}                 ; :block | :report | :off: a failed load at Stop
+ :files  {:max-mb 4}}                   ; Clojure files this large or larger are not followed
 ```
 
 `:attached-eval` (`clj_attached_eval`, [attach.md](attach.md)) is taken only from:
@@ -237,6 +238,32 @@ Without them, everything that does not run project code still works (repair, dia
 formatting), and `formwork test` says what is missing. Babashka is never used in place of the
 JVM for a JVM project.
 
+## Large files
+
+formwork follows the Clojure files (`.clj`, `.cljs`, `.cljc`, `.cljd`, `.bb`, `.edn`) smaller
+than 4 MB. A larger one is left out:
+- an edit tool's change to it is checked, as any file's;
+- a shell command's change to it is not noticed: it is neither repaired nor linted, and a stop
+  with it unreadable is not held;
+- formatting at the end of a turn leaves it out, and a change to it alone does not start the
+  automatic tests;
+- other files' calls into it are not checked against it.
+
+`formwork doctor` shows the limit and names the files above it, and the session's start says so
+once for each set of files. Both suggest what to do:
+- **split** the file into smaller ones;
+- or **raise the limit** and accept slower checks: `:files {:max-mb N}` in `.formwork.edn` or
+  your own `config.edn`, or `FORMWORK_FILES_MAX_MB=N`. N is in MB (1,000,000 bytes) and may be a
+  fraction: `{:files {:max-mb 0.5}}`. A file of N MB or more is not followed.
+
+Checking a change to a large file costs up to about 8 s per MB on a development machine: clj-kondo
+reads the text before and after, and the nesting rule reads the whole file. A shell command's
+change to a 4 MB file took 34 s. The hooks after a tool may run for 300 s (since 0.8.0; Claude
+Code's default is 60 s), so a limit above 30 MB can make a check take longer than that: the
+harness then stops it, and that change goes unchecked. `doctor` warns about such a limit. In a
+monorepo, the setting where the session starts (the root's `.formwork.edn`, or yours) applies.
+The setting runs nothing, so it needs no `formwork trust`.
+
 ## Monorepos and nested repositories
 
 - **Modules.** Each file belongs to the nearest directory above it with a project file (its
@@ -296,6 +323,7 @@ design, the rules and their limits: [loop-design.md](loop-design.md).
 | `FORMWORK_LOOP` | `off`: do not read the project's reports (experimental) |
 | `FORMWORK_LOOP_WAIT_MS` | the wait after an edit for the project's load report, 0–10000 |
 | `FORMWORK_LOOP_STOP` | `block`, `report`, `off` |
+| `FORMWORK_FILES_MAX_MB` | Clojure files this many MB or larger are not followed (default 4) |
 | `FORMWORK_SESSION_LABEL` | the live loop: a name for this agent session, shown to the project's tools |
 | `FORMWORK_BIN` | Pi only: the launcher the extension runs instead of its own |
 

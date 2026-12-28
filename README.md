@@ -199,7 +199,7 @@ formwork's hooks carry it into the agent's turn. What 0.4.0 does:
 
 It is in your development alias only; your application and its production classpath never
 see it. It is a git dependency at formwork's release tag, with no package of its own. 0.5.1,
-0.5.2, 0.6.0, 0.7.0 and 0.7.1 changed only its version string, so its coordinate stays `v0.5.0`:
+0.5.2, 0.6.0, 0.7.0, 0.7.1 and 0.8.0 changed only its version string, so its coordinate stays `v0.5.0`:
 
 ```clojure
 ;; deps.edn
@@ -308,6 +308,7 @@ Run `formwork doctor` in the project (`/formwork` in Pi, `/formwork:doctor` in C
 | the wrong test command | `{:test {:command [...]}}` in `.formwork.edn`; doctor shows where the current one comes from |
 | `.formwork.edn` asks for automatic verification, and nothing runs | it waits for your consent: `formwork trust`, or trust the folder it is in (below) |
 | doctor: "Decided by rule" | the project leaves a choice open; settle it in `.formwork.edn` |
+| doctor: "Not followed, too large to follow" | a shell command's change to that file is not checked: split the file, or raise the limit with `{:files {:max-mb N}}` and accept slower checks ([large files](docs/configuration.md#large-files)) |
 | doctor: `formwork` on the PATH is "ANOTHER installation" | an old checkout or link comes first on your `PATH`. The agent's shell runs that one (the hooks run their own). Remove or replace it: [docs/migration.md](docs/migration.md) |
 | hooks time out | `formwork hook --batch-budget SECONDS`, or leave automatic verification off |
 
@@ -337,8 +338,9 @@ Limits that apply everywhere:
 - **Large files.** Files of 4 MB or more (before 0.7.1: 400 KB) are not followed: an edit
   tool's change to one is still checked, but a shell command's change is not noticed, and
   formatting at the end of a turn, automatic tests and other files' calls into it leave it out.
-  `formwork doctor` names them, and the session's start says so once. Checking a change to a
-  file of several MB takes seconds.
+  `formwork doctor` names them, and the session's start says so once, with what to do: split
+  the file, or raise the limit (`:files {:max-mb N}`) and accept slower checks, up to about 8 s
+  per MB for each change ([large files](docs/configuration.md#large-files)).
 - **Shared directories.** Two sessions in the *same* directory share formwork's state. Use a
   git worktree per session.
 - **Environment.** Test commands inherit the harness's environment, credentials included, as

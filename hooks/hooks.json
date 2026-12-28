@@ -8,11 +8,11 @@
     ],
     "PostToolUse": [
       { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
-        "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/formwork\" hook" } ] }
+        "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/formwork\" hook", "timeout": 300 } ] }
     ],
     "PostToolUseFailure": [
       { "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash|mcp__.*",
-        "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/formwork\" hook" } ] }
+        "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/formwork\" hook", "timeout": 300 } ] }
     ],
     "PostToolBatch": [
       { "hooks": [ { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/formwork\" hook", "timeout": 120 } ] }

@@ -686,12 +686,28 @@ Common options: --project DIR (default: nearest project root above the current d
                   (str/join "\n" (installation-lines)) "\n\n"
                   "Status: inactive")})))
 
+(def ^:private hook-mb
+  "Above this many MB, a check of one change (up to about 8 s per MB) may outlast the 300 s the
+   edit hooks are given (hooks/hooks.json, the adapters)."
+  30)
+
 (defn- large-files-text
   "\"too large to follow (4 MB or more): a (5.2 MB), b (4.1 MB)\"."
-  [big]
-  (str "too large to follow (" (files/describe-size files/max-size) " or more): "
+  [big max-bytes]
+  (str "too large to follow (" (files/describe-size max-bytes) " or more): "
        (str/join ", " (for [[rel size] (take 5 big)] (str rel " (" (files/describe-size size) ")")))
        (when (> (count big) 5) (str " and " (- (count big) 5) " more"))))
+
+(defn- large-files-advice
+  "What the user can do about the files `big` (largest first): split them, or raise the limit
+   to just above the largest and accept slower checks, while that still fits a hook's time."
+  [big]
+  (let [it (if (= 1 (count big)) "it" "them")
+        mb (inc (quot (second (first big)) 1000000))]
+    (if (<= mb hook-mb)
+      (str "Split " it " into smaller files, or raise the limit and accept slower checks (up to about 8 s per MB "
+           "for each change): " (pr-str {:files {:max-mb mb}}) " in .formwork.edn or " (config/user-config-file) ".")
+      (str "Split " it " into smaller files: above " hook-mb " MB a check may take longer than a hook may run."))))
 
 (defn- doctor-project [opts]
   (let [root (project-root opts)
@@ -791,9 +807,13 @@ Common options: --project DIR (default: nearest project root above the current d
                                       (name (config/value config :loop/stop)) ")")
                                  "disabled")
                " (" (src :loop/enabled) ")")]
-         (when-let [big (seq (files/oversized root))]
-           [(str "  Not followed, " (large-files-text big) "; only an edit tool's change to "
-                 (if (= 1 (count big)) "it" "one") " is checked")])
+         (let [mb (config/value config :files/max-mb)]
+           [(str "  Followed files: smaller than " (files/describe-size (project/max-bytes root)) " (" (src :files/max-mb) ")"
+                 (when (> mb hook-mb)
+                   (str "; a change to a file above " hook-mb " MB may take longer to check than the 300 s a hook may run")))])
+         (when-let [big (seq (project/oversized root))]
+           [(str "  Not followed, " (large-files-text big (project/max-bytes root)) "; only an edit tool's change to "
+                 (if (= 1 (count big)) "it" "one") " is checked. " (large-files-advice big))])
          ((loop-fn 'doctor-lines) root)
          ;; files and the operating system's tables only: doctor connects to nothing
          ;; formwork.attach is loaded only where attached evaluation is used (the same file as
@@ -1084,12 +1104,13 @@ Common options: --project DIR (default: nearest project root above the current d
                    [[[:untrusted-format (str file) (files/sha1 (slurp (str file)))]
                      (str "formwork: " (rel root file) " names a formatter program (" (pr-str {:format {:executable value}})
                           "); that needs your consent: `formwork trust`. Until then it is ignored.")]])
-                 (when-let [big (seq (files/oversized root))]
+                 (when-let [big (seq (project/oversized root))]
                    [[[:oversized (mapv first big)]
                      (let [one? (= 1 (count big))]
-                       (str "formwork: " (count big) " Clojure file" (if one? " is " "s are ") (large-files-text big)
+                       (str "formwork: " (count big) " Clojure file" (if one? " is " "s are ") (large-files-text big (project/max-bytes root))
                             ". An edit tool's change to " (if one? "it" "one") " is checked; a shell command's change is not noticed, "
-                            "and formatting at the end of a turn and automatic tests leave " (if one? "it" "them") " out."))]])
+                            "and formatting at the end of a turn and automatic tests leave " (if one? "it" "them") " out. "
+                            (large-files-advice big)))]])
                  (let [inst (project/formatter-installation root config)]
                    (when (and (not= :off (config/value config :format/auto)) (#{:executable :library} (:kind inst))
                               (not (fmt/installed? inst)))

@@ -124,10 +124,32 @@
 ;; analyzed.edn  {rel stamp}  the files whose analysis is in the clj-kondo cache
 ;; blobs/<sha>   the texts
 
+(defn max-bytes
+  "The size (bytes) from which the Clojure files under `project-root` are not followed: the
+   `:files {:max-mb N}` setting where the scan starts (the project, or the monorepo root). Only
+   an edit tool's change to a larger file is checked; a shell command's change to one is not
+   noticed, and formatting at the end of a turn, automatic verification and the analysis of
+   other files' calls into it leave it out. The default, 4 MB, is ten times 0.2.0–0.7.0's
+   400 KB: checking a change to a large file costs up to about 8 s per MB (both texts linted,
+   the nesting rule over the whole file), so a shell command's change to a file just under it,
+   with a repair, took 34 s on a development machine."
+  [project-root]
+  (long (* 1e6 (config/value (:config (context project-root)) :files/max-mb))))
+
+(defn- scan-files
+  "formwork.files/scan with the project's limit."
+  [project-root]
+  (files/scan project-root (max-bytes project-root)))
+
+(defn oversized
+  "The Clojure files under `project-root` too large to follow (formwork.files/oversized)."
+  [project-root]
+  (files/oversized project-root (max-bytes project-root)))
+
 (defn clojure-files
   "Relative paths of the project's Clojure files (formwork.files/scan)."
   [project-root]
-  (sort (keys (files/scan project-root))))
+  (sort (keys (scan-files project-root))))
 
 (defn- index-file [project-root] (state/file project-root "files.edn"))
 (defn- baseline-file [project-root] (state/file project-root "baseline.edn"))
@@ -169,7 +191,7 @@
   "Brings the clj-kondo analysis cache up to date for the files that changed since it was
    last brought up to date (all of them the first time). Returns how many were analysed."
   [project-root & [scan]]
-  (let [scan (or scan (files/scan project-root))
+  (let [scan (or scan (scan-files project-root))
         todo (analysis-todo project-root scan)]
     (when (seq todo)
       (lint/analyze! (kondo-project project-root) (map #(str (fs/path project-root %)) todo))
@@ -180,7 +202,7 @@
   "`analyze!` for every module under `project-root`, each into its own module's cache (the one
    its files are checked with). Returns how many files were analysed."
   [project-root & [scan]]
-  (reduce + 0 (for [[m s] (module-scans project-root (or scan (files/scan project-root)))]
+  (reduce + 0 (for [[m s] (module-scans project-root (or scan (scan-files project-root)))]
                 (analyze! m s))))
 
 (def background-above
@@ -219,7 +241,7 @@
    and brings the analysis cache up to date (with `classpath`, also for the dependencies,
    which takes longer). Returns the number of files."
   [project-root & [{:keys [classpath]}]]
-  (let [scan (files/scan project-root)
+  (let [scan (scan-files project-root)
         entries (into {} (for [[rel st] scan
                                :let [text (text-of project-root rel)]
                                :when text]
@@ -250,7 +272,7 @@
     (do (snapshot! project-root) nil)
     (state/with-lock project-root
       (let [index (or (read-index project-root) {})
-            scan (files/scan project-root)
+            scan (scan-files project-root)
             seen (for [[rel st] scan
                        :let [prev (get index rel)]
                        :when (not= st (:stamp prev))
@@ -285,7 +307,7 @@
   [project-root]
   (when-let [base (state/read-edn (baseline-file project-root))]
     (let [index (or (read-index project-root) {})]
-      (vec (for [[rel st] (sort (files/scan project-root))
+      (vec (for [[rel st] (sort (scan-files project-root))
                  :let [sha (if (= st (:stamp (get index rel)))
                              (:sha (get index rel))
                              (some-> (text-of project-root rel) files/sha1))]
@@ -417,7 +439,7 @@
   [project-root]
   (let [of (module-of project-root)
         root (str (fs/canonicalize project-root))
-        scan (files/scan project-root)]
+        scan (scan-files project-root)]
     (into {} (concat
               (for [rel config-file-names
                     :let [st (files/stamp (fs/path project-root rel))]

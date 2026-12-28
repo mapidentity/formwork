@@ -1418,3 +1418,64 @@ project with a 450 KB namespace and a 4.4 MB data file:
 
 The earlier tags are unchanged. formwork-report changed only its version string, so its
 coordinate stays `v0.5.0`.
+
+## 15. 0.8.0
+
+0.8.0 makes the size limit of the files formwork follows a setting, and has formwork say what
+to do about a file above it.
+
+### Why **[read]**
+
+The owner, on 0.7.1's 4 MB: "This is a good default. Still, it should be a setting. When a
+limit is encountered the suggestion should be done to either split files into smaller ones or
+increase the limit and accept slower."
+
+### Decision **[judgment]**
+
+- **The setting** is `:files {:max-mb N}` (MB of 1,000,000 bytes, a positive number, fractions
+  allowed), named after `:loop {:wait-ms}`, with `FORMWORK_FILES_MAX_MB` and the precedence of
+  every setting. Anything else is ignored, as for the other settings. It needs no trust: it runs
+  nothing, and the worst a repository's `.formwork.edn` can do with it is make checks slow,
+  which `doctor` shows with the setting's source.
+- **Read where the scan starts** (`formwork.project/max-bytes`), from the configuration on each
+  scan: reading it took 0.19 ms **[measured]**, so nothing is cached, and a long-running MCP
+  server sees a changed setting. In a monorepo the root's setting applies to the session.
+- **The suggestion** is made to the user, in `doctor` and in the session's start notice (once
+  per set of files, so a changed limit or a new file is told again): split the file, or raise
+  the limit to just above the largest file (MB rounded down, plus one, since a file of N MB is
+  left out) and accept slower checks. Not in the agent's tool results: splitting a file is the
+  developer's decision, and a note there could set an agent splitting files on its own.
+- **The hooks after a tool may run for 300 s.** A raised limit is only real if its checks can
+  finish. The edit hooks had 60 s (Claude Code's default, Qwen Code's example settings) and 120 s
+  in Pi. Past that the harness stops the hook, and the change has been recorded as seen without
+  being checked: the silent case 0.7.1 removed. At about 8 s per MB, 300 s covers about 37 MB.
+  `doctor` warns about a limit above 30 MB, and for a file above 30 MB the advice is to split it
+  only. A hook takes long only when the work does: ordinary checks are unchanged, and formwork's
+  own test runs keep their deadlines.
+- A configuration key and changed hook timeouts make a minor release (RELEASING.md).
+
+### Testing before release **[tested]**
+
+On Linux, as root and as unprivileged users, on the release tree:
+- unit tests: 120 tests, 848 assertions (new: the setting's forms and sources, with the values
+  ignored; the advice for one file, several, and above 30 MB);
+- end to end: 64 tests, 433 assertions (431 as root). `large-files` now also covers the
+  advice in the notice and `doctor`, the limit from `FORMWORK_FILES_MAX_MB` (5 MB follows the
+  4.8 MB file; 40 MB brings the warning) and from `.formwork.edn` (0.3 MB leaves both files out,
+  names them, is told again as a new set, and a shell command's change to the 420 KB file goes
+  unnoticed);
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- the Pi extension's scenarios, with Pi 1.9.1;
+- clj-kondo without warnings, and `claude plugin validate .`;
+- overhead (`test/perf/overhead.clj`, one run each of 0.7.1 and 0.8.0, warm medians): every row
+  within run-to-run noise (session start 111/111, 152/142, 729/699 ms; edit 199/174, 191/182,
+  233/249 ms). The edit hook on a 5-file project of formwork's own sources, 0.7.1 and 0.8.0
+  alternating, 15 rounds: medians 348 and 344 ms **[measured]**.
+
+One unit test failed once as root and passed when run again: `a-revocation-stops-the-next-form`
+was told the fake nREPL server "listens on more than the loopback interface". Its port, chosen by
+the operating system, was 35035, which Docker's embedded DNS server also listens on, at
+127.0.0.11. formwork's listener check counts every listening socket on the port, and accepts
+only 127.0.0.1, ::1 and ::ffff:127.0.0.1, so it refused: the conservative rule working as
+designed, met by a coincidence of ports in a container. Not changed here.

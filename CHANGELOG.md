@@ -4,6 +4,42 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.8.0 — 2026-12-28
+
+The size limit of the files formwork follows is a setting, and formwork says what to do about a
+file above it.
+
+### Added
+
+- **`:files {:max-mb N}`**, or `FORMWORK_FILES_MAX_MB=N`: Clojure files of N MB or more are not
+  followed (default 4, as in 0.7.1). Set it in `.formwork.edn` or your own `config.edn`. It runs
+  nothing, so it needs no `formwork trust`. See
+  [large files](docs/configuration.md#large-files). **[tested]**
+- **What to do about a file above the limit.** `formwork doctor` and the notice at the session's
+  start say it: split the file into smaller ones, or raise the limit and accept slower checks,
+  with the setting that covers the largest file, such as `{:files {:max-mb 5}}`. For a file above
+  30 MB they suggest splitting only. **[tested]**
+- `doctor` shows the limit and where it comes from ("Followed files: smaller than 4 MB
+  (default)"), and warns when it is above 30 MB. `formwork config` shows `files/max-mb`.
+
+### Changed for existing users
+
+- **The hooks after a tool may run for 300 s**, so that a raised limit gets its checks: a change
+  to a large file costs up to about 8 s per MB to check. They had 60 s (Claude Code's default,
+  and Qwen Code's example settings) and 120 s in Pi. This applies to the Claude Code plugin,
+  Pi's extension and the example settings in `adapters/`. Settings copied from `adapters/`
+  earlier keep their timeouts: give `PostToolUse` and `PostToolUseFailure` `"timeout": 300`.
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+- In a monorepo, the setting where the session starts (the root's `.formwork.edn`, or yours)
+  applies to the whole session.
+- The cost per MB, and so the 30 MB that fits a hook's 300 s, was measured on one machine, on
+  generated code.
+- Those of [0.7.1](docs/releases/v0.7.1.md#known-limitations) still apply.
+
 ## 0.7.1 — 2026-12-28
 
 Large namespaces are followed: the size limit is 4 MB instead of 400 KB, and the files above it

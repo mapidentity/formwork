@@ -38,7 +38,8 @@
                                             ; (attached-eval: only from the user's config, FORMWORK_TOOLS or --tools)
       :loop    {:enabled true               ; read what the project's own tools report (formwork-report)
                 :wait-ms 2000               ; after an edit: wait this long for the project's load report
-                :stop :block}}              ; block | report | off: a failed load of the agent's text at Stop"
+                :stop :block}               ; block | report | off: a failed load of the agent's text at Stop
+      :files   {:max-mb 4}}                 ; Clojure files this large or larger (MB) are not followed"
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
@@ -54,7 +55,8 @@
    :tools #{}
    :loop/enabled true
    :loop/wait-ms 2000
-   :loop/stop :block})
+   :loop/stop :block
+   :files/max-mb 4})
 
 (def needs-trust
   "Settings that make formwork run project code automatically (see the namespace doc)."
@@ -185,6 +187,13 @@
     false
     (command x)))
 
+(defn- size-mb
+  "A file-size limit in MB (decimal): a positive number, or nil."
+  [x]
+  (let [v (cond (number? x) x
+                (string? x) (parse-double (str/trim x)))]
+    (when (and v (pos? v) (Double/isFinite (double v))) v)))
+
 (defn- from-file
   "The keys formwork knows, from a .formwork.edn or user config map."
   [m]
@@ -203,7 +212,8 @@
       (contains? m :tools) (assoc :tools (set (map kw (words (:tools m)))))
       (contains? (:loop m) :enabled) (assoc :loop/enabled (boolean (get-in m [:loop :enabled])))
       (integer? (get-in m [:loop :wait-ms])) (assoc :loop/wait-ms (max 0 (min 10000 (get-in m [:loop :wait-ms]))))
-      (#{:block :report :off} (kw (get-in m [:loop :stop]))) (assoc :loop/stop (kw (get-in m [:loop :stop]))))))
+      (#{:block :report :off} (kw (get-in m [:loop :stop]))) (assoc :loop/stop (kw (get-in m [:loop :stop])))
+      (size-mb (get-in m [:files :max-mb])) (assoc :files/max-mb (size-mb (get-in m [:files :max-mb]))))))
 
 (defn- from-invocation
   "Command-line options (parsed, keyword keys) and FORMWORK_* environment variables; options win."
@@ -222,7 +232,8 @@
       (= "none" (env "FORMWORK_CLJ_KONDO")) (assoc :lint/enabled false)
       (env "FORMWORK_LOOP") (assoc :loop/enabled (not (#{"off" "false" "0" "no"} (str/lower-case (env "FORMWORK_LOOP")))))
       (some-> (env "FORMWORK_LOOP_WAIT_MS") parse-long) (assoc :loop/wait-ms (max 0 (min 10000 (parse-long (env "FORMWORK_LOOP_WAIT_MS")))))
-      (#{:block :report :off} (kw (env "FORMWORK_LOOP_STOP"))) (assoc :loop/stop (kw (env "FORMWORK_LOOP_STOP"))))))
+      (#{:block :report :off} (kw (env "FORMWORK_LOOP_STOP"))) (assoc :loop/stop (kw (env "FORMWORK_LOOP_STOP")))
+      (size-mb (env "FORMWORK_FILES_MAX_MB")) (assoc :files/max-mb (size-mb (env "FORMWORK_FILES_MAX_MB"))))))
 
 (defn- from-project
   "What the project's own tooling says, as far as it concerns formwork's settings."
