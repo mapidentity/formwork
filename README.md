@@ -11,7 +11,7 @@ connecting developer intent, source code, runtime state and verifiable feedback.
 the first, experimental step ([the live loop](#the-live-loop-experimental)); everything else
 in this README works without it.
 
-**Version 0.6.0: an early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
+**An early public release.** It is tested on Linux, and its tests pass on macOS. Its interfaces,
 configuration keys and optional capabilities may still change before 1.0
 ([changelog](CHANGELOG.md)). MIT licensed.
 
@@ -113,7 +113,7 @@ Upgrading from an installation made before 0.2.0? See [docs/migration.md](docs/m
 |---|---|---|
 | **Delimiter repair** | on | when a changed file does not read: closing delimiters re-derived from the indentation, every changed line shown. Repair happens only at line ends, only in forms that do not read, only when unambiguous, and never so that lines the change did not touch end up inside a form the change wrote complete. Otherwise the reader's message with its position, and for a missing string quote, where it most likely is |
 | **Nesting note** | on | the file reads, but indentation and delimiters disagree: which line, which form. Not where the project's formatter lays the code out that way |
-| **Diagnostics** | on | the clj-kondo findings *this change introduced*, as the project's configuration reports them: what will not compile or run, and what is very likely a bug. No style findings, nothing that was there before |
+| **Diagnostics** | on | the clj-kondo findings *this change introduced*, as the project's configuration reports them: what will not compile or run, and what is very likely a bug. Also in the *other* files that use what it changed: callers with the old number of arguments or the old name. No style findings, nothing that was there before |
 | **Bounded execution** | on | test runs and evaluations end at a deadline, values print with limits, and reports are condensed. A JVM test run that stalls is stopped, with what each thread waits for |
 
 Everything happens in the background of the agent's own tool calls: after its edits, after its
@@ -199,7 +199,8 @@ formwork's hooks carry it into the agent's turn. What 0.4.0 does:
 
 It is in your development alias only; your application and its production classpath never
 see it. It is a git dependency at formwork's release tag, with no package of its own. 0.5.1,
-0.5.2, 0.6.0, 0.7.0, 0.7.1 and 0.8.0 changed only its version string, so its coordinate stays `v0.5.0`:
+0.5.2, 0.6.0, 0.7.0, 0.7.1, 0.8.0 and 0.9.0 changed only its version string, so its coordinate stays
+`v0.5.0`:
 
 ```clojure
 ;; deps.edn
@@ -341,6 +342,9 @@ Limits that apply everywhere:
   `formwork doctor` names them, and the session's start says so once, with what to do: split
   the file, or raise the limit (`:files {:max-mb N}`) and accept slower checks, up to about 8 s
   per MB for each change ([large files](docs/configuration.md#large-files)).
+- **What a change breaks in other files** is what clj-kondo sees there: calls with a wrong number
+  of arguments, names that are gone or private. Not a changed return value, not the users of a
+  deleted or renamed namespace, and not users in another module of a monorepo.
 - **Shared directories.** Two sessions in the *same* directory share formwork's state. Use a
   git worktree per session.
 - **Environment.** Test commands inherit the harness's environment, credentials included, as

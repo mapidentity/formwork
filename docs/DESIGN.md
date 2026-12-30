@@ -1532,3 +1532,106 @@ coordinate stays `v0.5.0`.
 Not covered: harness sessions with a model, in either harness (the edit hooks' new timeouts
 were read from the installed settings, not met by a slow check in a live session); macOS for the
 install checks.
+
+## 16. 0.9.0
+
+0.9.0 says what a change breaks in other files, and checks the files one command changed against
+each other as the command left them.
+
+### Why **[tested]**
+
+A comparison with other tools led to a two-file test of 0.8.0: `app.b` calls `app.a/total`, and
+an edit of `app.a` gives `total` another argument. Nothing was said: not after the edit, not at
+the agent's stop, and not after a later edit of `app.b` either. The same for a rename. Two
+reasons:
+- only the changed file was linted;
+- a finding is new when the text before the change did not have it, with both texts linted
+  against the *current* analysis cache. The caller's old text has the error too once `app.a` is
+  changed, so its own next edit counted it as old.
+
+### Decision **[judgment]**
+
+- **What the change caused** is the difference between two lints of the *other* files: next to the
+  changed file's text before, and next to its text after (`formwork.callers`). Their own text is
+  the same both times, so nothing else can differ. Both runs get the texts themselves and no
+  analysis cache, so they depend on nothing formwork did earlier, and leave nothing behind.
+  A var known only through the cache is unknown in both runs and drops out.
+- **When.** Only when the change touched what others can see: a public var that is new, gone,
+  private now, or has other arities, or became a macro or a function. clj-kondo's
+  var-definitions tell this. New vars count because the caller may have been written first.
+- **Which files.** The ones whose text has the namespace (also through a prefix list) and the
+  var's name. That is cheap, and lets through too much rather than too little.
+- **What is said**: what will not compile or run, as the project reports it, in one note that
+  names the change as the cause; at most 12 places, and the number of the others. Said once,
+  at the change.
+- **The agent's stop is not held for it.** A stop is held for what nothing else would tell (a
+  file that does not read, failing tests). A caller left broken on purpose, in the middle of a
+  larger change, is the agent's business once it has been told.
+- **One module.** Modules of a monorepo have their own clj-kondo configuration and cache, and
+  need not be loaded together.
+- **A command that changed several files** first brings the cache up to date for all of them, and
+  only then checks each. They were checked one after the other, so a file was compared with
+  definitions from before the command when its turn came first.
+- A new kind of note in the agent's results makes a minor release (RELEASING.md).
+
+clj-kondo's `:analysis` cannot be had along with the lint without its cost: asked for the
+definitions without the usages, clj-kondo (v2026.12.07) reports next to no findings, no
+unresolved symbol and no wrong arity **[tested]**. So the definitions are read by runs of
+their own, next to the lint.
+
+### Checked against a full lint **[measured]**
+
+On clojure-lsp's library (its `src` and `test`), with clj-kondo on all files, before and after, as
+the reference:
+
+| | 0.8.0 | 0.9.0 |
+|---|---:|---:|
+| 100 random public functions renamed or given one more argument: 374 places broken, in 85 cases | not run (it does not look at other files) | the same places in all 85, nothing in the other 15 |
+| 60 commits replayed as one command each: errors reported | 53 | 7 |
+| … that the reference does not have | 46, in 14 commits | 0 |
+| … that the reference has and the notes lack | 0 | 0 |
+
+The 7 are in new code of three commits, and look like threading through macros clj-kondo does not
+know **[judgment]**. No note said that a commit broke another file, and the reference agrees.
+The commits are the project's own, so this shows the absence of false alarms; the random changes
+show that breakage is found.
+
+### Cost **[measured]**
+
+One generated project of 2,797 files (formwork's own sources, copied, with 300 files using one
+function), 0.8.0 and 0.9.0 alternating, medians of 5, in ms:
+
+| hook after | 0.8.0 | 0.9.0 |
+|---|---:|---:|
+| an edit to a function's body | 213 | 221 |
+| an edit that adds a function | 220 | 329 |
+| an edit that changes an arity, 3 callers | 178 | 312 |
+| an edit that changes an arity, 297 callers | 179 | 385 |
+| a command that adds a function to one file | 271 | 364 |
+| a command that changes an arity in 12 files (2 runs) | 1,160 and 1,173 | 2,332 and 2,383 |
+| a command that changes 40 files, no public var (2 runs) | 944 and 966 | 953 and 968 |
+
+Reading the files is most of it: one after the other with `slurp` it took 214 ms, so they are read
+as bytes, by up to 8 threads (this machine has 24).
+
+### Testing before release **[tested]**
+
+On Linux, as root and as an unprivileged user, on the release tree, all suites at the same time:
+- unit tests: 124 tests, 884 assertions (new: `callers-test`, and a locked clj-kondo cache);
+- end to end: 68 tests, 452 assertions (450 as root). New: callers broken by an edit, a form edit
+  and a command, in a module of a monorepo, a caller written first, the edit that mends an
+  unreadable file, and a command that renames a function in all files at once;
+- the reporting library: 16 tests, 84 assertions, in Babashka and on the JVM, and the
+  git-dependency checks;
+- the Pi extension's 12 scenarios;
+- clj-kondo without warnings, and `claude plugin validate .`;
+- overhead (`test/perf/overhead.clj`, one run each of 0.8.0 and 0.9.0, warm medians for 5, about
+  130 and about 2,500 files): session start 101/105, 127/133, 639/632 ms; edit 163/176, 172/176,
+  212/222 ms; a shell command that adds a function to one file 159/172, 160/200, 239/358 ms.
+
+Two failures on the way, both with many suites running at once:
+- `parallel-checks-lose-nothing` found a defect that 0.8.0 has too: clj-kondo waits about 1.5 s
+  for its cache and then fails, and formwork dropped that edit's diagnostics. Of 322 checks started
+  12 to 100 at a time, 0.8.0 lost 16. formwork now tries again, up to ten times, and lost none.
+- `loader-feedback-and-stopping` failed once: the test's own watcher had not reported within the
+  wait. It passed alone and in three runs under load, as it did with 0.8.0. Not changed.

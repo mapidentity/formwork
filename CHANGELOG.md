@@ -4,6 +4,61 @@ formwork follows [semantic versioning](https://semver.org) with the pre-1.0 rule
 [RELEASING.md](RELEASING.md): until 1.0, a minor release (0.x.0) may change interfaces,
 configuration keys and behaviour, and says so here under **Breaking**.
 
+## 0.9.0 — 2026-12-30
+
+formwork says what a change breaks in other files, and a command that changes several files no
+longer brings errors that are not there.
+
+### Added
+
+- **Callers a change breaks in other files.** Give a function another number of arguments,
+  rename it, remove it or make it private, and the note after that edit or command names the
+  places that still use the old one:
+
+  ```
+  clj-kondo found 1 new problem in other files, caused by the change to src/app/a.clj:
+    src/app/b.clj:5:18 error: app.a/total is called with 1 arg but expects 2
+  ```
+
+  Until now nothing said so: a file was checked only when it changed itself, and by then the
+  error counted as old. It covers what will not compile or run, in the same module, and what the
+  change caused, not what was there before. It also covers a caller written before its function.
+  It follows `:lint {:enabled .. :report ..}`; there is no new setting. **[tested]**
+
+  Checked on clojure-lsp's sources against clj-kondo on all files before and after: 100 random
+  functions renamed or given one more argument broke 374 places in 85 cases. The notes named
+  the same places in all 100. **[measured]**
+
+### Fixed
+
+- **A command that changed several files could report errors that were not there**: with a
+  function added or renamed in one file and used in another, the user was sometimes checked
+  against the definitions from before the command ("Unresolved var"). Replaying 60 commits of
+  clojure-lsp as one command each, 46 of the 53 errors 0.8.0 reported were not there, in 14
+  commits. Now all 7 reported are there, and none is missed. **[measured]**
+
+- **Checks at the same time could lose one's diagnostics** ("clj-kondo failed"): clj-kondo gives
+  up after about 1.5 s when other runs hold its cache. formwork now tries again. With 12 to 100
+  checks at once, 16 of 322 were lost with 0.8.0, and none now. **[measured]**
+
+### Changed for existing users
+
+- An edit that adds or changes a public var takes about 0.1 to 0.2 s longer in a project of 2,800
+  files; an edit to a function's body takes as long as before. A command that changes public
+  vars in 12 files or more there takes about 1.2 s longer. **[measured]**
+- formwork-report is unchanged apart from its version string. Projects can keep their `v0.5.0`
+  coordinate.
+
+### Known limitations
+
+- Not seen: a changed return value, users of a namespace or file that is gone or renamed, users
+  in another module of a monorepo, and what clj-kondo cannot tell (`resolve`, vars re-exported
+  by a macro).
+- A caller that is still broken is named once, at the change that broke it, and does not hold the
+  agent's stop.
+- After a command, the first 12 changed files are checked, as before.
+- Those of [0.8.0](docs/releases/v0.8.0.md#known-limitations) still apply.
+
 ## 0.8.0 — 2026-12-28
 
 The size limit of the files formwork follows is a setting, and formwork says what to do about a
