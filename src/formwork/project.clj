@@ -10,12 +10,14 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [formwork.callers :as callers]
             [formwork.check :as check]
             [formwork.config :as config]
             [formwork.discovery :as discovery]
             [formwork.files :as files]
             [formwork.format :as fmt]
             [formwork.lint :as lint]
+            [formwork.repair :as repair]
             [formwork.repl :as repl]
             [formwork.runtime :as runtime]
             [formwork.state :as state]))
@@ -364,6 +366,44 @@
     {:nesting? (not (and (= :zprint (:formatter inst)) (not (fmt/installed? inst))))
      :layout (fn [text] (when-let [f @engine] (f text)))}))
 
+(defn refresh-analysis!
+  "Brings the analysis cache up to date for `changed` ([{:path :new}], what one command changed),
+   before any of them is checked: otherwise a file would be checked against what the others
+   held before the command, and a function renamed everywhere at once reported as unresolved.
+   Files that do not read are left out. More than `background-above` files are analysed in the
+   background."
+  [project-root changed]
+  (if (> (count changed) background-above)
+    (analyze-in-background! project-root)
+    (let [texts (into {} (map (juxt :path :new)) changed)
+          readable (into {} (filter (fn [[rel text]] (and (lintable? rel) (nil? (repair/check text rel))))) texts)]
+      (doseq [[m files] (module-scans project-root readable)]
+        (lint/analyze! (kondo-project m) (map #(str (fs/path m %)) (keys files)))))))
+
+(defn- broken-elsewhere
+  "What the change of `mrel` in `module` broke in the module's other files
+   (formwork.callers/broken), with paths relative to `root`, where the session's snapshot is."
+  [root module mrel {:keys [text changed]} start project report]
+  (let [of (module-of root)
+        in-root (fn [p] (if (= module root) p (str/join "/" (map str (fs/relativize root (fs/path module p))))))]
+    (->> (callers/broken {:path mrel
+                          :before (:before changed)
+                          :after text
+                          :start (when (string? start) start)
+                          :vars (:vars changed)
+                          :files (sort (for [p (keys (files/scan module (max-bytes root)))
+                                             :when (and (lintable? p) (not= p mrel)
+                                                        (= module (str (fs/canonicalize (of (in-root p))))))]
+                                         p))
+                          ;; not `slurp`, which takes twice as long
+                          :text-of #(try (String. (java.nio.file.Files/readAllBytes (fs/path module %)) "UTF-8")
+                                         (catch java.io.IOException _ nil))
+                          :start-of #(let [t (baseline root (in-root %))] (when (string? t) t))
+                          :project project
+                          :report report})
+         (mapv #(update % :path in-root))
+         not-empty)))
+
 (defn check-file!
   "Checks Clojure file `rel` after a change: repairs it in place when that is safe, refreshes
    the analysis cache and returns the formwork.check/change result. `project-root` is where
@@ -372,7 +412,8 @@
    configuration, clj-kondo configuration and cache. 'New' diagnostics and nesting notes are
    those that neither the text before the change nor the file as the session found it had.
    The text before: `:before` when the options have it (nil: a file the change created), else
-   the snapshot text (what formwork last saw)."
+   the snapshot text (what formwork last saw). What the change broke in other files of the module
+   is in `:elsewhere` (formwork.callers/broken), with paths relative to `project-root`."
   [project-root rel & [{:keys [before repair? lint?] :or {repair? true lint? true} :as opts}]]
   (let [f (fs/path project-root rel)
         new-text (slurp (str f))
@@ -389,6 +430,7 @@
                                 :baseline-text (when (string? start) start)
                                 :repair? repair?
                                 :lint? (and lint? (boolean (config/value cfg :lint/enabled)))
+                                :callers? true
                                 :report (config/value cfg :lint/report)}
                                (nesting-opts module cfg)))
         written (when (= :repaired (:status r)) (files/write-source! f new-text (:text r)))
@@ -405,8 +447,13 @@
     (when (and (not= :unreadable (:status r)) (lintable? rel))
       (try (lint/lint-paths [f] project) (catch Exception _ nil)))
     (remember! project-root rel)
-    ;; the same text as formwork last saw: the tool did not change this file
-    (cond-> r (and old-text (= old-text new-text)) (assoc :unchanged? true))))
+    (let [elsewhere (when (and (:changed r) (not= :unreadable (:status r)))
+                      (try (broken-elsewhere root module mrel r start project (config/value cfg :lint/report))
+                           (catch Exception _ nil)))]
+      (cond-> (dissoc r :changed)
+        elsewhere (assoc :elsewhere elsewhere)
+        ;; the same text as formwork last saw: the tool did not change this file
+        (and old-text (= old-text new-text)) (assoc :unchanged? true)))))
 
 ;; ------------------------------------------------------------------ verification state
 

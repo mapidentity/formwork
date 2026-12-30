@@ -11,6 +11,7 @@
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [formwork.callers :as callers]
             [formwork.check :as check]
             [formwork.config :as config]
             [formwork.files :as files]
@@ -261,9 +262,14 @@ Common options: --project DIR (default: nearest project root above the current d
           change (when (and loop? (not (:unchanged? r)) (not (:tool-failed? opts)))
                    {:path abs :revs [{:hash agent-hash :by :agent} {:hash ((loop-fn 'content-hash) abs) :by :formwork}]})]
       {:status (:status r)
-       :text (join-notes (:note r) (when (and change (not (:loop-defer opts))) (loop-after! opts [change])))
+       :text (join-notes (:note r)
+                         (callers/note (rel root file) (:elsewhere r))
+                         (when (and change (not (:loop-defer opts))) (loop-after! opts [change])))
        :findings (:findings r)
+       :elsewhere (:elsewhere r)
        :loop-changes (when change [change])})))
+
+(def ^:private ran-before-fix "\n(The command ran before this fix; run it again if it loaded that file.)")
 
 (defn after-command [[dir] opts]
   ;; `root` is where the session's snapshot is (the project, or a monorepo root); each changed
@@ -271,16 +277,29 @@ Common options: --project DIR (default: nearest project root above the current d
   (let [root (project-root (cond-> opts dir (assoc :project dir)))
         loop? (loop-on? opts)
         changed (project/changes! root)
-        results (doall
-                 (for [{:keys [path old]} (take 12 changed)
-                       :let [r (project/check-file! root path {:before old})]
-                       :when (:note r)]
-                   {:path path :status (:status r)
-                    :note (case (:status r)
-                            :unreadable (str/replace (:note r) "this file does" (str path " does"))
-                            :repaired (str path ": " (:note r)
-                                           "\n(The command ran before this fix; run it again if it loaded that file.)")
-                            (:note r))}))
+        _ (when (next changed)
+            (try (project/refresh-analysis! root changed) (catch Exception _ nil)))
+        checked (mapv (fn [{:keys [path old]}] [path (project/check-file! root path {:before old})]) (take 12 changed))
+        ;; what a changed file's own check says is not said again as another change's doing
+        place (juxt :row :col :type :message)
+        own (into {} (for [[path r] checked] [path (set (map place (:findings r)))]))
+        elsewhere (fn [r] (for [{:keys [path findings]} (:elsewhere r)
+                                :let [fs (remove (comp (get own path #{}) place) findings)]
+                                :when (seq fs)]
+                            {:path path :findings fs}))
+        results (for [[path r] checked
+                      :let [caused (callers/note path (elsewhere r))]
+                      :when (or (:note r) caused)]
+                  {:path path :status (:status r)
+                   :note (str/join
+                          "\n"
+                          (remove nil?
+                                  [(when (:note r)
+                                     (case (:status r)
+                                       :unreadable (str/replace (:note r) "this file does" (str path " does"))
+                                       :repaired (str path ": " (:note r) ran-before-fix)
+                                       (:note r)))
+                                   caused]))})
         ;; what the command wrote, then what formwork's repair made of it
         changes (when loop?
                   (vec (for [{:keys [path new]} (take 50 changed)
@@ -393,6 +412,7 @@ Common options: --project DIR (default: nearest project root above the current d
                                                     (str "Unbalanced delimiters in the new code were fixed automatically to match its indentation ("
                                                          (:repair-summary r) ", counted from the first line of the new code)."))
                                                   (:note c)
+                                                  (callers/note path (:elsewhere c))
                                                   loop-note]))})))))))
 
 (defn replace-form [[file name] opts]
@@ -1049,8 +1069,6 @@ Common options: --project DIR (default: nearest project root above the current d
 ;; ------------------------------------------------------------------ main
 
 ;; ------------------------------------------------------------------ hook adapter
-
-(def ^:private ran-before-fix "\n(The command ran before this fix; run it again if it loaded that file.)")
 
 (defn- auto-format!
   "Formats what changed when :format/auto asks for it at `moment` (:edit, :batch, :finish).

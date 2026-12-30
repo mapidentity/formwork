@@ -272,7 +272,8 @@ The setting runs nothing, so it needs no `formwork trust`.
 - **One session for all of them.** What formwork remembers at session start (the snapshot that
   tells new findings from old ones) is kept for the directory the agent starts in, and covers
   the modules below it. A file is checked with its own module's configuration and clj-kondo
-  cache, and named from there in the notes (`app/src/app/core.clj`).
+  cache, and named from there in the notes (`app/src/app/core.clj`). What a change breaks in
+  other files is looked for in the same module only.
 - **A monorepo root without a project file** is taken on when it is inside a git repository and
   has 1 to 20 projects at most four levels below it (nested repositories are not looked into):
   `formwork doctor` there says `Status: active (monorepo root)` and lists them, and
