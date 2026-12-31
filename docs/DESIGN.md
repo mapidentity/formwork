@@ -1635,3 +1635,45 @@ Two failures on the way, both with many suites running at once:
   12 to 100 at a time, 0.8.0 lost 16. formwork now tries again, up to ten times, and lost none.
 - `loader-feedback-and-stopping` failed once: the test's own watcher had not reported within the
   wait. It passed alone and in three runs under load, as it did with 0.8.0. Not changed.
+
+### Release testing (0.9.0) **[tested]**
+
+Released on 2026-12-31: tag `v0.9.0` (tag object 94ad390) names 11a9c41, the merge of
+`release-0.9.0` into `main`, whose tree is the release branch's.
+- CI passed on Linux, macOS and the Pi job: unit 124 tests, 884 assertions; end to end 68 tests,
+  452 assertions; the reporting library 16/84 twice, with its dependency checks; the Pi
+  extension's 12 scenarios:
+  - the release commit, eecd468: run 52885924821, under a temporary branch name (since deleted).
+    Its first two runs, 52865160528 and 52871587123, passed on Linux and the Pi job; their macOS
+    jobs got no runner ("The job was not acquired by Runner of type hosted even after multiple
+    attempts", with GitHub's capacity notice for macOS arm64) and were cancelled without a step;
+  - the release branch's last commit, 8ac96fa, which changes only the date in CHANGELOG.md: run
+    52887342520;
+  - `main` after the merge, 11a9c41: run 52887342830;
+  - the tag: run 52888044790.
+
+From GitHub, each as an unprivileged user with a 0.8.0 install, on Linux:
+- **Pi 1.9.1:** an unpinned project install moved from b609af5 to 11a9c41 with `pi update
+  --extensions --approve`. A user install pinned `@v0.8.0` stayed under `pi update --extensions`,
+  and `pi install …@v0.9.0` replaced its entry. With no model configured, `pi --mode rpc` loaded
+  the extension and answered `/formwork`.
+- **Claude Code 2.1.346:** a pinned `#v0.8.0` install stayed at 0.8.0 under `claude plugin
+  marketplace update` and `claude plugin update`. Removing the marketplace, adding it at `#v0.9.0`
+  and installing gave 0.9.0 at 11a9c41.
+- **The command line:** a clone pinned at `v0.8.0` was moved to `main` and updated with `git pull`
+  (b609af5 to 11a9c41), then pinned with `git checkout v0.9.0`; `formwork` on the `PATH` was that
+  installation.
+
+With each installed copy, the hook command was given the events of a session in a new project of
+two files, where `app.b` calls `app.a/total`:
+- an edit that gives `total` a second argument: the note named `src/app/b.clj:5:18`;
+- the edit that fixes the caller: nothing;
+- a command that renames the function in both files: nothing;
+- a command that renames it in `app.a` only: the note named `src/app/b.clj:5:19`.
+
+The earlier tags are unchanged. formwork-report changed only its version string, so its
+coordinate stays `v0.5.0`.
+
+Not covered: harness sessions with a model, in either harness; the note through the installed Pi
+extension (the installed copy's hook command was run instead; the extension's own scenarios run in
+CI); macOS for the install checks.
