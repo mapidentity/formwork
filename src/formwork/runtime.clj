@@ -28,6 +28,20 @@
 
 (def ids #{:jvm :lein :bb :none})
 
+;; ------------------------------------------------------------------ this process's runtime
+
+(defn runtime-name
+  "The Clojure runtime this formwork process is running on: :bb, :jolt or :jvm."
+  []
+  (cond
+    (System/getProperty "babashka.version") :bb
+    (System/getProperty "jolt.version") :jolt
+    :else :jvm))
+
+(defn bb? [] (= :bb (runtime-name)))
+
+(defn jolt? [] (= :jolt (runtime-name)))
+
 (defn- read-edn-file [f]
   (when (fs/exists? f)
     (try (edn/read-string {:default (fn [_ v] v)} (slurp (str f)))

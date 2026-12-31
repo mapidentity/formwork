@@ -666,7 +666,7 @@ Common options: --project DIR (default: nearest project root above the current d
    the PATH (an old checkout, a research-era copy) is what the agent's shell commands reach,
    while the harness's hooks run the installation they belong to. Nothing is executed."
   []
-  (let [home (some-> (System/getProperty "babashka.config") fs/parent)
+  (let [home (state/installation-dir)
         own (some-> home (fs/path "bin" "formwork"))
         canon #(try (str (fs/canonicalize %)) (catch Exception _ (str %)))
         on-path (fs/which "formwork")]

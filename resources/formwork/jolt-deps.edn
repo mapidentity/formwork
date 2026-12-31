@@ -1,0 +1,6 @@
+{rewrite-clj/rewrite-clj {:mvn/version "1.2.55"}
+ borkdude/edamame {:mvn/version "1.4.28"}
+ io.github.jolt-lang/crypto {:git/url "https://github.com/jolt-lang/crypto.git"
+                             :git/sha "b34b9537c37b84a3292551954491651957350cd6"}
+ io.github.jolt-lang/time {:git/url "https://github.com/jolt-lang/time.git"
+                           :git/sha "7afe39eeab77634c7a01a103ac3238d552beed37"}}

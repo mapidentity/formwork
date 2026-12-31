@@ -16,7 +16,54 @@
        on without it, with less precise deltas, and `formwork doctor` says so."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
             [formwork.files :as files]))
+
+(defn file-url->path
+  "The path a `file:` URL names, or nil when `url` is not a file URL. Percent escapes are
+   decoded, so spaces and non-ASCII characters in the checkout path come back as themselves;
+   `file:/...`, `file:///...`, UNC `file://host/share` and Windows drive paths
+   (`file:/C:/...`, with `windows?` true) are understood."
+  ([url] (file-url->path url (fs/windows?)))
+  ([url windows?]
+   (when-let [s (some-> url str)]
+     (when (str/starts-with? s "file:")
+       (try
+         (let [uri (try (java.net.URI. s) (catch Exception _ nil))
+               {:keys [path authority]} (if uri
+                                          {:path (.getPath uri) :authority (.getAuthority uri)}
+                                          (let [u (java.net.URL. s)]
+                                            {:path (.getPath u) :authority (.getAuthority u)}))
+               path (cond
+                      (str/blank? path) nil
+                      (and authority (not (str/blank? authority)) (not= "localhost" authority))
+                      (str "//" authority path)
+                      (and windows? (re-matches #"/[A-Za-z]:.*" path)) (subs path 1)
+                      :else path)]
+           (when path (fs/path path)))
+         (catch Exception _ nil))))))
+
+(defn checkout-dir-from-resource-url
+  "The checkout root named by a `file:` URL of `resources/formwork/VERSION`, or nil when the
+   URL does not name that resource. Percent escapes in the path are decoded."
+  ([url] (checkout-dir-from-resource-url url (fs/windows?)))
+  ([url windows?]
+   (when-let [p (some-> (file-url->path url windows?) fs/normalize)]
+     (when (and (= "VERSION" (str (fs/file-name p)))
+                (= "formwork" (str (fs/file-name (fs/parent p))))
+                (= "resources" (str (fs/file-name (fs/parent (fs/parent p))))))
+       (let [root (fs/parent (fs/parent (fs/parent p)))]
+         (try (fs/canonicalize root)
+              (catch Exception _ (fs/absolutize root))))))))
+
+(defn installation-dir
+  "The root directory of the formwork checkout this process runs from as a path, or nil when
+   unknown. Babashka tells us its config file; Jolt has the resource URL of the checkout's
+   sources."
+  []
+  (or (some-> (System/getProperty "babashka.config") fs/parent)
+      (some-> (io/resource "formwork/VERSION") checkout-dir-from-resource-url)))
 
 (defn base-dir []
   (str (or (some-> (System/getenv "FORMWORK_STATE_DIR") not-empty)

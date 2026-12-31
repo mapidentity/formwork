@@ -4,6 +4,58 @@
  {test {:doc "Run the unit tests"
         :extra-paths ["test" "report/src"]
         :task (exec 'formwork.test-runner/run)}
+  test:jolt {:doc "Run the unit tests under Babashka and Jolt, and a launcher smoke test under Jolt"
+             :requires ([babashka.fs :as fs]
+                        [babashka.process :as p]
+                        [clojure.edn :as edn]
+                        [clojure.string :as str])
+             :task (let [requested (or (some-> (System/getenv "FORMWORK_JOLT") not-empty) "jolt")
+                         found (or (fs/which requested)
+                                   (when (fs/executable? requested) (fs/absolutize requested)))
+                         jolt (some-> found str fs/absolutize str)]
+                     (when-not jolt
+                       (println "Jolt (`jolt`) was not found. Install Jolt: https://github.com/jolt-lang/jolt#install (or set FORMWORK_JOLT)")
+                       (System/exit 1))
+                     (let [here (str (fs/absolutize "."))
+                           bb-env (dissoc (into {} (System/getenv)) "FORMWORK_ENGINE" "FORMWORK_JOLT")
+                           bb (or (some-> (fs/which "bb") str) "bb")
+                           r (deref (p/process {:inherit true :env bb-env} bb "test"))]
+                       (when-not (zero? (:exit r))
+                         (System/exit (:exit r)))
+                       (println "Babashka: unit tests passed"))
+                     (let [here (str (fs/absolutize "."))
+                           deps (edn/read-string (slurp (str (fs/path here "resources" "formwork" "jolt-deps.edn"))))
+                           deps-edn (pr-str {:aliases {:formwork-jolt-test
+                                                       {:replace-paths [(str (fs/path here "src"))
+                                                                        (str (fs/path here "resources"))
+                                                                        (str (fs/path here "test"))
+                                                                        (str (fs/path here "report/src"))]
+                                                        :replace-deps deps}}})
+                           env (assoc (into {} (System/getenv))
+                                      "FORMWORK_ENGINE" "jolt"
+                                      "FORMWORK_JOLT" jolt
+                                      "JOLT_AOT_CACHE" "0")
+                           launcher (str (fs/absolutize "bin/formwork"))
+                           expected (str "formwork " (str/trim (slurp "resources/formwork/VERSION")))
+                           r (deref (p/process {:inherit true :env env}
+                                               jolt "-Srepro" "-Sdeps" deps-edn
+                                               "-M:formwork-jolt-test"
+                                               "-e" "(require 'formwork.test-runner) (formwork.test-runner/run nil)"))]
+                       (when-not (zero? (:exit r))
+                         (System/exit (:exit r)))
+                       (let [r (deref (p/process {:out :string :err :string :env env} launcher "version"))]
+                         (when-not (and (zero? (:exit r)) (= expected (str/trim (:out r))))
+                           (println "launcher smoke test failed:" (pr-str {:exit (:exit r) :out (:out r) :err (:err r) :expected expected}))
+                           (System/exit 1)))
+                       (let [dir (str (fs/create-temp-dir {:prefix "formwork-jolt-smoke-"}))
+                             r (try
+                                 (spit (str (fs/path dir "bb.edn")) "{:paths [\"src\"]}\n")
+                                 (deref (p/process {:dir dir :out :string :err :string :env env} launcher "config" "--json"))
+                                 (finally (fs/delete-tree dir)))]
+                         (when-not (and (zero? (:exit r)) (str/includes? (:out r) "\"status\":\"ok\""))
+                           (println "launcher smoke test failed in a project:" (pr-str {:exit (:exit r) :err (:err r)}))
+                           (System/exit 1)))
+                       (println "Jolt: unit tests and launcher smoke test passed")))}
   test:integration {:doc "Run the end-to-end tests (real projects, the real launcher, no Java on the PATH)"
                     :extra-paths ["test" "report/src"]
                     :task (exec 'formwork.test-runner/integration)}

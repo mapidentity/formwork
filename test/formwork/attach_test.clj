@@ -300,7 +300,7 @@
     (let [s (p/process (if (= :macos (endpoint/platform)) ["script" "-q" "/dev/null" "cat"] ["script" "-qec" "cat" "/dev/null"]))
           cat (loop [i 0]
                 (or (first (filter #(some-> (.info ^java.lang.ProcessHandle %) .command (.orElse nil) (str/ends-with? "/cat"))
-                                   (iterator-seq (.iterator (.descendants ^Process (:proc s))))))
+                                   (iterator-seq (.iterator (.descendants (.toHandle ^Process (:proc s)))))))
                     (when (< i 60) (Thread/sleep 50) (recur (inc i)))))]
       (try (is (some? cat) "script started cat on a terminal")
            (when cat (is (true? (endpoint/reads-a-terminal? {:pid (.pid ^java.lang.ProcessHandle cat)})) "a terminal is one"))

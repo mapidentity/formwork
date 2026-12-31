@@ -96,6 +96,57 @@
   (try (edn/read-string {:eof nil :default (fn [tag v] {:tag (str tag) :value v})} s)
        (catch Exception _ ::bad)))
 
+(defn- elision-boundary? [c]
+  (or (nil? c)
+      (contains? #{\, \( \) \[ \] \{ \} \space \tab \newline \return \formfeed} c)))
+
+(defn- elision-marker-end? [^String s i]
+  (or (>= i (.length s))
+      (let [c (.charAt s i)]
+        (contains? #{\, \) \] \} \space \tab \newline \return \formfeed} c))))
+
+(defn- elided-text?
+  "True when printed EDN `s` contains a printer elision marker (print-length's `...` or
+   print-level's `#`) as a standalone token outside strings and character literals. Looking at
+   the printed text does not depend on how the printer chunks its writes to the writer."
+  [^String s]
+  (let [n (.length s)]
+    (loop [i 0]
+      (when (< i n)
+        (let [c (.charAt s i)]
+          (cond
+            (= c \") (recur (loop [j (inc i)]
+                              (if (>= j n)
+                                n
+                                (let [d (.charAt s j)]
+                                  (cond (= d \\) (recur (+ j 2))
+                                        (= d \") (inc j)
+                                        :else (recur (inc j)))))))
+            (= c \\) (recur (+ i 2))
+            (and (= c \.) (<= (+ i 3) n)
+                 (or (neg? (dec i)) (elision-boundary? (.charAt s (dec i))))
+                 (= \. (.charAt s (inc i)))
+                 (= \. (.charAt s (+ i 2)))
+                 (or (>= (+ i 3) n) (elision-boundary? (.charAt s (+ i 3)))))
+            true
+            (and (= c \#)
+                 (or (neg? (dec i)) (elision-boundary? (.charAt s (dec i))))
+                 (elision-marker-end? s (inc i)))
+            true
+            :else (recur (inc i))))))))
+
+(defn- normalize-event
+  "A :value/shared event's printed value says whether it was cut. Derive :truncated? from the
+   text as well, so a writer that receives one coalesced write cannot hide the printer's
+   `...`/`#` elision marker."
+  [e]
+  (if (and (= :value/shared (:type e))
+           (string? (:value e))
+           (not (:truncated? e))
+           (elided-text? (:value e)))
+    (assoc e :truncated? true)
+    e))
+
 ;; ------------------------------------------------------------------ runtimes
 
 (defn- started-at [pid]
@@ -239,6 +290,7 @@
          (map read-edn-line)
          (filter #(and (map? %) (= protocol-version (:v %)) (= id (:runtime %))
                        (string? (:id %)) (keyword? (:type %)) (integer? (:seq %))))
+         (map normalize-event)
          (reduce (fn [[seen out] e] (if (seen (:id e)) [seen out] [(conj seen (:id e)) (conj out e)])) [#{} []])
          second
          (sort-by :seq))))

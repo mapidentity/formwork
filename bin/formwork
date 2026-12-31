@@ -1,8 +1,11 @@
 #!/bin/sh
-# formwork launcher: runs the CLI from its sources with Babashka. No build step; Babashka is the
-# only requirement. Plain POSIX sh (Linux, macOS, Git Bash on Windows). Works through symlinks
-# (a link on the PATH, a Pi or Claude Code package): the sources are found next to the real
-# location of this file.
+# formwork launcher: runs the CLI from its sources with Babashka (default) or Jolt. No build
+# step. Plain POSIX sh (Linux, macOS, Git Bash on Windows). Works through symlinks (a link on
+# the PATH, a Pi or Claude Code package): the sources are found next to the real location of
+# this file.
+#
+# FORMWORK_ENGINE=bb|jolt selects the runtime (default bb); setting FORMWORK_JOLT without
+# FORMWORK_ENGINE also selects Jolt. FORMWORK_BB and FORMWORK_JOLT override the executable.
 self=$0
 while [ -L "$self" ]; do
   link=$(readlink "$self")
@@ -12,12 +15,20 @@ while [ -L "$self" ]; do
   esac
 done
 here=$(cd "$(dirname "$self")/.." && pwd -P)
-bb=${FORMWORK_BB:-bb}
+if [ -n "${FORMWORK_ENGINE:-}" ]; then
+  runtime=$FORMWORK_ENGINE
+elif [ -n "${FORMWORK_JOLT:-}" ]; then
+  runtime=jolt
+else
+  runtime=bb
+fi
+first_arg=${1-}
 
-if ! command -v "$bb" >/dev/null 2>&1; then
-  if [ "${1-}" = hook ]; then
-    # A hook runs on every tool call: failing each time would interrupt the agent over and over.
-    # Say it once, at session start, to the person (not the model), and only in a Clojure project.
+missing_runtime() {
+  # $1 is the JSON message for a session start, $2 the stderr message.
+  # A hook runs on every tool call: failing each time would interrupt the agent over and over.
+  # Say it once, at session start, to the person (not the model), and only in a Clojure project.
+  if [ "$first_arg" = hook ]; then
     event=$(cat)
     case $event in
       *'"SessionStart"'*)
@@ -25,7 +36,7 @@ if ! command -v "$bb" >/dev/null 2>&1; then
         while :; do
           for m in deps.edn bb.edn project.clj shadow-cljs.edn; do
             if [ -f "$d/$m" ]; then
-              printf '%s\n' '{"systemMessage": "formwork is installed but Babashka (bb) was not found, so it does nothing. Install Babashka: https://github.com/babashka/babashka#installation (or set FORMWORK_BB)."}'
+              printf '%s\n' "$1"
               exit 0
             fi
           done
@@ -35,7 +46,34 @@ if ! command -v "$bb" >/dev/null 2>&1; then
     esac
     exit 0
   fi
-  echo "formwork needs Babashka (bb): https://github.com/babashka/babashka#installation (or set FORMWORK_BB)" >&2
+  echo "$2" >&2
   exit 127
-fi
-exec "$bb" --config "$here/bb.edn" --deps-root "$here" -m formwork.main "$@"
+}
+
+case $runtime in
+  bb)
+    bb=${FORMWORK_BB:-bb}
+    if ! command -v "$bb" >/dev/null 2>&1; then
+      missing_runtime \
+        '{"systemMessage": "formwork is installed but Babashka (bb) was not found, so it does nothing. Install Babashka: https://github.com/babashka/babashka#installation (or set FORMWORK_BB)."}' \
+        "formwork needs Babashka (bb): https://github.com/babashka/babashka#installation (or set FORMWORK_BB)"
+    fi
+    exec "$bb" --config "$here/bb.edn" --deps-root "$here" -m formwork.main "$@"
+    ;;
+  jolt)
+    jolt=${FORMWORK_JOLT:-jolt}
+    if ! command -v "$jolt" >/dev/null 2>&1; then
+      missing_runtime \
+        '{"systemMessage": "formwork is installed but Jolt (jolt) was not found, so it does nothing. Install Jolt: https://github.com/jolt-lang/jolt#install (or set FORMWORK_JOLT)."}' \
+        "formwork needs Jolt (jolt): https://github.com/jolt-lang/jolt#install (or set FORMWORK_JOLT)"
+    fi
+    here_edn=$(printf '%s' "$here" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    jolt_deps=$(cat "$here/resources/formwork/jolt-deps.edn")
+    deps_edn='{:aliases {:formwork {:replace-paths ["'"$here_edn"'/src" "'"$here_edn"'/resources"] :replace-deps '"$jolt_deps"'}}}'
+    exec "$jolt" -Srepro -Sdeps "$deps_edn" -M:formwork -m formwork.main "$@"
+    ;;
+  *)
+    echo "formwork: unknown FORMWORK_ENGINE '$runtime' (use bb or jolt)" >&2
+    exit 2
+    ;;
+esac
