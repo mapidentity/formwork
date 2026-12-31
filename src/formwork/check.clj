@@ -9,6 +9,7 @@
    so the common case costs no tokens."
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
+            [formwork.callers :as callers]
             [formwork.files :as files]
             [formwork.infer :as infer]
             [formwork.lint :as lint]
@@ -54,19 +55,35 @@
   (distinct (filter string? [old-text baseline-text])))
 
 (defn diagnostics
-  "Step 3. Actionable clj-kondo findings in `new-text` that neither `old-text` (nil for a new
-   file) nor `baseline-text` (the session's start) had. The session's start is linted only
-   when there is something to report, so the common case costs one run more than no check."
-  [{:keys [project path old-text baseline-text new-text] :as opts}]
+  "Step 3. Returns {:findings [..]}: the actionable clj-kondo findings in `new-text` that neither
+   `old-text` (nil for a new file) nor `baseline-text` (the session's start) had. The session's
+   start is linted only when there is something to report, so the common case costs one run more
+   than no check.
+
+   With `:callers?`, also :changed {:vars {ns #{name ..}} :before text} when the change touched
+   what other files can see of its vars (formwork.callers/changed-vars), compared with the last
+   of the earlier texts that reads (an empty one for a new file). The definitions are read next
+   to the lint, not after it."
+  [{:keys [project path old-text baseline-text new-text callers?] :as opts}]
   (when (lintable? path)
-    (let [lint-of #(when (and % (nil? (repair/check % path))) (lint/lint-text % path project))
+    (let [reads? #(and (string? %) (nil? (repair/check % path)))
+          lint-of #(when (reads? %) (lint/lint-text % path project))
+          ;; an edit that left the file unreadable had no diagnostics; the edit that mends it is
+          ;; compared with the session's start
+          before (when (and callers? (not= old-text new-text))
+                   (if-let [earlier (seq (earlier-texts opts))] (first (filter reads? earlier)) ""))
+          definitions #(if (= "" %) (delay []) (future (lint/definitions % path project)))
+          vars-before (when before (definitions before))
+          vars-after (when before (definitions new-text))
           after (lint/lint-text new-text path project)
           old (lint-of old-text)
           report #(lint/actionable (lint/new-findings % after) (select-keys opts [:report]))
-          found (report old)]
-      (if-let [start (when (and (seq found) (string? baseline-text) (not= baseline-text old-text)) baseline-text)]
-        (report (lint/union-findings old (lint-of start)))
-        found))))
+          found (report old)
+          start (when (and (seq found) (string? baseline-text) (not= baseline-text old-text)) baseline-text)
+          vars (when (and before @vars-before @vars-after)
+                 (callers/changed-vars @vars-before @vars-after))]
+      (cond-> {:findings (if start (report (lint/union-findings old (lint-of start))) found)}
+        vars (assoc :changed {:vars vars :before before})))))
 
 (defn- formatter-layout?
   "Does the project's formatter lay the form around nesting note `m` out with the same
@@ -93,19 +110,21 @@
                       (nil when it cannot tell): a nesting note is dropped when the formatter
                       lays the form out with the same disagreement
             :nesting? report nesting notes at all (default true)
+            :callers? tell what the change touched that other files can see (`:changed`)
             :display-path  how the notes name the file (default: `path`, which clj-kondo gets)
 
    Returns {:text      the text to write (repaired if needed)
             :status    :ok | :repaired | :unreadable | :skipped
             :note      text for the agent, or nil when there is nothing to say
-            :findings  new diagnostics}"
+            :findings  new diagnostics
+            :changed   what the change touched that other files can see (`diagnostics`), if anything}"
   [{:keys [path display-path new-text lint? layout nesting?] :or {lint? true nesting? true} :as opts}]
   (if-not (clojure-file? path)
     {:text new-text :status :skipped}
     (let [{:keys [status text summary message changes why refusal]} (syntax new-text opts)
           final (if (= :repaired status) text new-text)
-          findings (when (and lint? (not= :unreadable status))
-                     (diagnostics (assoc opts :new-text final)))
+          {:keys [findings changed]} (when (and lint? (not= :unreadable status))
+                                       (diagnostics (assoc opts :new-text final)))
           ;; only report nesting/indentation disagreements the change introduced: not in the
           ;; text formwork last saw, nor in the file as the session found it
           mismatches (when (and lint? nesting? (= :ok status))
@@ -140,4 +159,5 @@
                :mismatches (vec mismatches)
                :note (when-let [ps (seq (remove nil? parts))] (str/join "\n" ps))}
         summary (assoc :summary summary)      ; what a repair changed
-        why (assoc :why why)))))              ; why no repair was made
+        why (assoc :why why)                  ; why no repair was made
+        changed (assoc :changed changed)))))

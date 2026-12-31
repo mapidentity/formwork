@@ -50,25 +50,42 @@
 (def default-report #{:broken :suspicious})
 
 (def ^:private base-config
-  ;; only the output format: lint rules come from the project or clj-kondo's defaults
-  "{:output {:format :json}}")
+  ;; only the output: lint rules come from the project or clj-kondo's defaults. File names stay
+  ;; as given, also where the project asks for absolute ones: `lint-users` goes by them
+  "{:output {:format :json :canonical-paths false}}")
 
-(defn- run-kondo [dir args stdin]
-  (if-let [exe (kondo/executable)]
-    (let [{:keys [out exit err]} @(apply p/process (cond-> {:out :string :err :string :in (or stdin "")}
-                                                     dir (assoc :dir dir))
-                                         exe args)]
-      (if (#{0 2 3} exit)
-        (try (:findings (json/parse-string out true))
-             (catch Exception _ []))
-        (throw (ex-info "clj-kondo failed" {:exit exit :err err}))))
-    []))
+(def ^:private definitions-config
+  ;; only the vars the text defines. Without :var-usages clj-kondo finds next to nothing
+  ;; (v2026.12.07: no unresolved symbol, no wrong arity), so this is never the config of a lint
+  "{:output {:format :json} :analysis {:var-usages false :namespace-usages false}}")
+
+(def ^:private lock-tries
+  "clj-kondo (v2026.12.07) waits about 1.5 s for its cache and then fails when another run still
+   has it: checks of parallel tool calls, the first analysis of a large project, an editor."
+  10)
+
+(defn- run-kondo
+  "Runs clj-kondo and returns its output, {:findings [..] :analysis {..}}; nil without clj-kondo
+   or when the output cannot be read. Tries again while its cache is locked."
+  [dir args stdin]
+  (when-let [exe (kondo/executable)]
+    (loop [tries lock-tries]
+      (let [{:keys [out exit err]} @(apply p/process (cond-> {:out :string :err :string :in (or stdin "")}
+                                                       dir (assoc :dir dir))
+                                           exe args)]
+        (cond
+          (#{0 2 3} exit) (try (json/parse-string out true)
+                               (catch Exception _ nil))
+          (and (< 1 tries) (str/includes? (str err) "cache is locked")) (do (Thread/sleep (+ 20 (long (rand-int 200))))
+                                                                            (recur (dec tries)))
+          :else (throw (ex-info "clj-kondo failed" {:exit exit :err err})))))))
 
 (defn- context
   "`project` is a project root path, or a map {:root r :config-dir d :cache-dir c} (see
    formwork.project/kondo-project). Returns [working-directory args]: clj-kondo runs in the
-   project root, with the project's configuration directory when it has one."
-  [project]
+   project root, with the project's configuration directory when it has one. With `cache?` false
+   it neither reads nor writes an analysis cache."
+  [project & [{:keys [cache?] :or {cache? true}}]]
   (let [{:keys [root cache-dir config-dir]} (if (map? project) project {:root project})
         project-config (or config-dir (when root (let [d (fs/path root ".clj-kondo")] (when (fs/directory? d) (str d)))))
         ;; a bare root (library use): clj-kondo's usual place, .clj-kondo/.cache in the root
@@ -87,7 +104,8 @@
         cache (when config cache)]
     [(some-> root str)
      (cond-> []
-       cache (into ["--cache-dir" cache])
+       (not cache?) (into ["--cache" "false"])
+       (and cache? cache) (into ["--cache-dir" cache])
        config (into ["--config-dir" (str (fs/normalize config))]))]))
 
 (defn lint-text
@@ -97,13 +115,35 @@
   ([text filename] (lint-text text filename nil))
   ([text filename project]
    (let [[dir args] (context project)]
-     (run-kondo dir (concat ["--lint" "-" "--filename" (str filename) "--config" base-config] args) text))))
+     (vec (:findings (run-kondo dir (concat ["--lint" "-" "--filename" (str filename) "--config" base-config] args) text))))))
+
+(defn definitions
+  "The vars `text` defines, as clj-kondo's var-definitions (:ns :name :private :macro
+   :fixed-arities :varargs-min-arity :defined-by ..), or nil when they cannot be told. Neither
+   reads nor writes an analysis cache."
+  [text filename project]
+  (let [[dir args] (context project {:cache? false})]
+    (try (get-in (run-kondo dir (concat ["--lint" "-" "--filename" (str filename) "--config" definitions-config] args) text)
+                 [:analysis :var-definitions])
+         (catch Exception _ nil))))
+
+(defn lint-users
+  "The findings in the files `paths` when the file `filename` holds `text`. Only these files know
+   of each other: no analysis cache is read or written, so the result depends on nothing else and
+   leaves nothing behind. Paths are relative to the project root, or to `dir`."
+  [text filename paths project & [dir]]
+  (let [[root args] (context project {:cache? false})]
+    (->> (run-kondo (or dir root)
+                    (concat ["--lint" "-"] (map str paths) ["--filename" (str filename) "--parallel" "--config" base-config] args)
+                    text)
+         :findings
+         (filterv (comp (set (map str paths)) :filename)))))
 
 (defn lint-paths
   "Lints files/directories on disk. Also refreshes the analysis cache for those namespaces."
   [paths project]
   (let [[dir args] (context project)]
-    (run-kondo dir (concat ["--lint"] (map str paths) ["--config" base-config] args) nil)))
+    (vec (:findings (run-kondo dir (concat ["--lint"] (map str paths) ["--config" base-config] args) nil)))))
 
 (defn analyze!
   "Brings the analysis cache up to date for `paths` (files of the project), so that

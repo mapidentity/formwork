@@ -153,6 +153,99 @@
         (is (str/includes? out "Check the nesting in src/demo/other.clj — "))
         (is (str/includes? out "Unresolved symbol: g"))))))
 
+;; ------------------------------------------------------------------ what an edit breaks elsewhere
+
+(def ^:private two-files
+  {"deps.edn" "{:paths [\"src\"]}\n"
+   "src/app/a.clj" "(ns app.a)\n\n(defn total [xs]\n  (reduce + xs))\n"
+   "src/app/b.clj" "(ns app.b\n  (:require [app.a :as a]))\n\n(defn report [xs]\n  (str \"total: \" (a/total xs)))\n"})
+
+(defn- rewrite! [dir path & replacements]
+  (let [f (str (fs/path dir path))]
+    (spit f (reduce (fn [t [from to]] (str/replace t from to)) (slurp f) (partition 2 replacements)))))
+
+(deftest callers-an-edit-breaks
+  (let [dir (project! "callers" two-files)
+        edited #(:out (fw dir ["after-edit" %]))]
+    (fw dir ["snapshot"])
+    (testing "another arity: the callers in other files are named, once"
+      (rewrite! dir "src/app/a.clj" "[xs]" "[xs currency]" "(reduce + xs)" "[currency (reduce + xs)]")
+      (is (= (str "clj-kondo found 1 new problem in other files, caused by the change to src/app/a.clj:\n"
+                  "  src/app/b.clj:5:18 error: app.a/total is called with 1 arg but expects 2")
+             (edited "src/app/a.clj")))
+      (rewrite! dir "src/app/a.clj" "[currency (" "[(str currency) (")
+      (is (= "" (edited "src/app/a.clj")) "a later change that breaks nothing"))
+    (testing "back to what the session started with"
+      (spit (str (fs/path dir "src/app/a.clj")) (get two-files "src/app/a.clj"))
+      (is (= "" (edited "src/app/a.clj"))))
+    (testing "an arity more breaks nobody"
+      (rewrite! dir "src/app/a.clj" "[xs]\n  (reduce + xs)" "([xs] (total xs 0))\n  ([xs start] (reduce + start xs))")
+      (is (= "" (edited "src/app/a.clj"))))
+    (testing "a new name, then the caller follows"
+      (rewrite! dir "src/app/a.clj" "total" "sum-of")
+      (is (str/includes? (edited "src/app/a.clj") "src/app/b.clj:5:19 error: Unresolved var: a/total"))
+      (rewrite! dir "src/app/b.clj" "a/total" "a/sum-of")
+      (is (= "" (edited "src/app/b.clj"))))
+    (testing "the edit that mends an unreadable file is compared with the last text that read"
+      (spit (str (fs/path dir "src/app/a.clj")) "(ns app.a)\n\n(defn sum-of [xs c] \"x)\n")
+      (is (str/includes? (edited "src/app/a.clj") "does not read as Clojure"))
+      (spit (str (fs/path dir "src/app/a.clj")) "(ns app.a)\n\n(defn other [xs] xs)\n")
+      (rewrite! dir "src/app/b.clj" "a/sum-of" "a/total")
+      (is (str/includes? (edited "src/app/a.clj") "src/app/b.clj:5:19 error: Unresolved var: a/total")))
+    (testing "a caller written first, then the file it calls"
+      (spit (str (fs/path dir "src/app/d.clj")) "(ns app.d\n  (:require [app.c :as c]))\n\n(defn f []\n  (c/later 1))\n")
+      (is (= "" (edited "src/app/d.clj")))
+      (spit (str (fs/path dir "src/app/c.clj")) "(ns app.c)\n\n(defn later [x y]\n  [x y])\n")
+      (is (str/includes? (edited "src/app/c.clj") "src/app/d.clj:5:3 error: app.c/later is called with 1 arg but expects 2")))
+    (testing "with the linter off, nothing"
+      (spit (str (fs/path dir ".formwork.edn")) "{:lint {:enabled false}}\n")
+      (spit (str (fs/path dir "src/app/a.clj")) (get two-files "src/app/a.clj"))
+      (edited "src/app/a.clj")
+      (rewrite! dir "src/app/a.clj" "[xs]" "[xs y]")
+      (is (= "" (edited "src/app/a.clj"))))))
+
+(deftest callers-a-form-edit-breaks
+  (let [dir (project! "callers-form" two-files)]
+    (fw dir ["snapshot"])
+    (is (str/includes? (:out (fw dir ["replace-form" "src/app/a.clj" "total"] {:in "(defn total [xs y]\n  [xs y])"}))
+                       "caused by the change to src/app/a.clj:\n  src/app/b.clj:5:18 error: app.a/total is called with 1 arg but expects 2"))))
+
+(deftest a-command-that-changes-several-files
+  ;; the file that uses the var comes before or after the one that defines it
+  (doseq [[definer user] [["a" "b"] ["z" "b"]]
+          :let [def-file (str "src/app/" definer ".clj")
+                dir (project! (str "several-" definer)
+                              {"deps.edn" "{:paths [\"src\"]}\n"
+                               def-file (str/replace (get two-files "src/app/a.clj") "app.a" (str "app." definer))
+                               "src/app/b.clj" (str/replace (get two-files "src/app/b.clj") "app.a" (str "app." definer))})
+                command #(:out (fw dir ["after-command"]))]]
+    (fw dir ["snapshot"])
+    (testing (str definer " used by " user)
+      (testing "a rename in all files at once is no problem"
+        (rewrite! dir def-file "total" "sum-of")
+        (rewrite! dir "src/app/b.clj" "a/total" "a/sum-of")
+        (is (= "" (command))))
+      (testing "a rename that forgot the caller"
+        (rewrite! dir def-file "sum-of" "sum-all")
+        (is (= (str "clj-kondo found 1 new problem in other files, caused by the change to " def-file ":\n"
+                    "  src/app/b.clj:5:19 error: Unresolved var: a/sum-of")
+               (command))))
+      (testing "both files change, and the caller is still wrong: said once"
+        (rewrite! dir def-file "sum-all [xs]" "sum-of [xs y]" "(reduce + xs)" "[y (reduce + xs)]")
+        (rewrite! dir "src/app/b.clj" "total: " "sum: ")
+        (is (= 1 (count (re-seq #"src/app/b.clj" (command)))))))))
+
+(deftest callers-in-a-module-of-a-monorepo
+  (let [module (fn [m] (into {} (for [[p t] two-files] [(str "modules/" m "/" p) t])))
+        repo (project! "callers-mono" (merge {"bb.edn" "{:tasks {test (shell \"true\")}}\n"} (module "one") (module "two")))]
+    (fs/create-dirs (fs/path repo ".git"))
+    (fw repo ["snapshot"])
+    (rewrite! repo "modules/one/src/app/a.clj" "[xs]" "[xs y]" "(reduce + xs)" "[y (reduce + xs)]")
+    (testing "the module's own files, with paths from where the session is"
+      (is (= (str "clj-kondo found 1 new problem in other files, caused by the change to modules/one/src/app/a.clj:\n"
+                  "  modules/one/src/app/b.clj:5:18 error: app.a/total is called with 1 arg but expects 2")
+             (:out (fw repo ["after-edit" "modules/one/src/app/a.clj"])))))))
+
 ;; ------------------------------------------------------------------ formatting
 
 (def messy "(defn   scale [xs   k]\n(map (fn [x]\n(* x k))   xs))\n")
