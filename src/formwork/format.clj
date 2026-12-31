@@ -38,6 +38,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [formwork.files :as files]
+            [formwork.runtime :as runtime]
             [formwork.state :as state]
             [rewrite-clj.node :as n]
             [rewrite-clj.parser :as parser]))
@@ -198,7 +199,12 @@
                                          " is not installed: run `formwork setup` to fetch it ("
                                          (coordinates deps) ", from Clojars)"))
                                   {::missing true})))
-                ((requiring-resolve 'babashka.deps/add-deps) {:deps deps})
+                (case (runtime/runtime-name)
+                  :bb ((requiring-resolve 'babashka.deps/add-deps) {:deps deps})
+                  :jolt ((requiring-resolve 'jolt.deps/add-deps) {:deps deps})
+                  (throw (ex-info (str "Loading a formatter library is not supported on "
+                                       (name (runtime/runtime-name)) ".")
+                                  {})))
                 (case formatter
                   :cljfmt (require 'cljfmt.core 'cljfmt.config)
                   :zprint (require 'zprint.core))

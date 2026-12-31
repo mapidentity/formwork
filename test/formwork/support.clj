@@ -35,6 +35,10 @@
           "XDG_CONFIG_HOME" (str (fs/path (:root *dirs*) "config"))
           "BABASHKA_PODS_DIR" (str (fs/path (:root *dirs*) "pods"))
           "TERM" "dumb"}
+         ;; inherited runtime selection is a default; a test's explicit :extra overrides it
+         (cond-> {}
+           (System/getenv "FORMWORK_ENGINE") (assoc "FORMWORK_ENGINE" (System/getenv "FORMWORK_ENGINE"))
+           (System/getenv "FORMWORK_JOLT") (assoc "FORMWORK_JOLT" (System/getenv "FORMWORK_JOLT")))
          extra))
 
 (defn formatter-stand-in!

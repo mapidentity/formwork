@@ -165,6 +165,26 @@
               (when (map? r) r))))
         (filter #(= :string (:t %)) (infer/lex text))))
 
+(def ^:private max-nesting
+  "Delimiter nesting deeper than this is refused before a reader recurses into it. A reader on
+   the JVM overflows its stack around 10,000 levels; Jolt has a much deeper stack and walks on
+   until its own limit or EOF, so checking the depth makes both runtimes agree."
+  4096)
+
+(defn- nesting-problem
+  "A :syntax problem when `text` opens more than `max-nesting` delimiters at once, else nil."
+  [^String text]
+  (loop [toks (seq (infer/lex text)), depth 0]
+    (when-let [tok (first toks)]
+      (case (:t tok)
+        :open (let [d (inc depth)]
+                (if (> d max-nesting)
+                  {:kind :syntax :message "the code is nested too deeply to read"
+                   :row (inc (:line tok)) :col (inc (:col tok))}
+                  (recur (next toks) d)))
+        :close (recur (next toks) (max 0 (dec depth)))
+        (recur (next toks) depth)))))
+
 (defn check
   "Returns nil when `text` reads as Clojure/EDN. Otherwise a map
      {:kind    :delimiter | :string | :syntax
@@ -178,26 +198,27 @@
    `filename` (optional) selects the reader-conditional platforms by extension."
   ([text] (check text nil))
   ([text filename]
-   (some (fn [features]
-           (try
-             (e/parse-string-all text (assoc reader-opts :features features))
-             nil
-             (catch clojure.lang.ExceptionInfo ex
-               ;; a foreign character literal explains the error, unless the quotes do not
-               ;; pair up for another reason: `'"'` is itself an unpaired quote
-               (let [foreign (foreign-literal-hint text)
-                     located (when-not (= "\"" (:char foreign)) (locate-string (error-map ex) text))]
-                 (cond
-                   (= :string (:kind located)) located
-                   foreign (assoc (error-map ex) :hint (:hint foreign))
-                   :else (error-map ex))))
-             (catch Exception ex
-               (let [err {:kind :syntax :message (first (str/split-lines (or (ex-message ex) (str (class ex)))))}
-                     located (locate-string err text)]
-                 (if (= :string (:kind located))
-                   located
-                   (merge err (bad-regex text)))))))
-         (platforms filename))))
+   (or (nesting-problem text)
+       (some (fn [features]
+               (try
+                 (e/parse-string-all text (assoc reader-opts :features features))
+                 nil
+                 (catch clojure.lang.ExceptionInfo ex
+                   ;; a foreign character literal explains the error, unless the quotes do not
+                   ;; pair up for another reason: `'"'` is itself an unpaired quote
+                   (let [foreign (foreign-literal-hint text)
+                         located (when-not (= "\"" (:char foreign)) (locate-string (error-map ex) text))]
+                     (cond
+                       (= :string (:kind located)) located
+                       foreign (assoc (error-map ex) :hint (:hint foreign))
+                       :else (error-map ex))))
+                 (catch Exception ex
+                   (let [err {:kind :syntax :message (first (str/split-lines (or (ex-message ex) (str (class ex)))))}
+                         located (locate-string err text)]
+                     (if (= :string (:kind located))
+                       located
+                       (merge err (bad-regex text)))))))
+             (platforms filename)))))
 
 (defn describe
   "One-line human/model readable description of a `check` result."

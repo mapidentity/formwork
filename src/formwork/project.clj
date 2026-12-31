@@ -221,9 +221,13 @@
 (defn- self-command
   "The command that runs this formwork with `args` (nil when that is not known)."
   [args]
-  (when-let [cfg (System/getProperty "babashka.config")]
-    (when-let [bb (runtime/bb-executable)]
-      (into [bb "--config" cfg "--deps-root" (str (fs/parent cfg)) "-m" "formwork.cli"] args))))
+  (or (when-let [cfg (System/getProperty "babashka.config")]
+        (when-let [bb (runtime/bb-executable)]
+          (into [bb "--config" cfg "--deps-root" (str (fs/parent cfg)) "-m" "formwork.cli"] args)))
+      (when-let [home (state/installation-dir)]
+        (let [launcher (fs/path home "bin" "formwork")]
+          (when (fs/executable? launcher)
+            (into [(str launcher)] args))))))
 
 (defn analyze-in-background!
   "Starts `formwork analyze` for the project as a process of its own (one at a time) and
